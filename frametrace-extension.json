@@ -1,7 +1,7 @@
 {
   "id": "cs2-auto",
   "name": "Auto CS2 Benchmark",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "purpose": "Runs the Frametrace CS2 benchmark map again and again and records every run on its own, with CS2's own VProf report.",
   "access": "launches CS2 through Steam with launch options (-condebug +map_workshop), reads CS2's console.log, checks which window is in front while it measures, closes the game window; changes no settings files and never touches the game process",
   "games": [
@@ -11,5 +11,36 @@
   "repo": "https://github.com/melle62/frametrace-cs2-auto",
   "license": "",
   "min_frametrace": "0.0.1",
-  "api": 1
+  "api": 1,
+  "options": [
+    {
+      "arg": "--runs",
+      "label": "Runs",
+      "kind": "int",
+      "default": 5,
+      "min": 1,
+      "max": 30
+    },
+    {
+      "arg": "--runs-per-launch",
+      "label": "CS2 launches",
+      "kind": "choice",
+      "default": "1",
+      "choices": [
+        {
+          "label": "One per run",
+          "value": "1"
+        },
+        {
+          "label": "One for all",
+          "value": null
+        }
+      ]
+    },
+    {
+      "arg": "--label",
+      "label": "Name",
+      "kind": "text"
+    }
+  ]
 }

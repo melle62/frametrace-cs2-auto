@@ -452,3 +452,22 @@ def test_runs_per_launch_option(tmp_path, monkeypatch):
     ext.run(host, ["--runs-per-launch", "1"])
     assert seen[0].per_launch == 1
     assert ext.run(host, ["--runs-per-launch", "0"]) == 2
+
+
+def test_the_manifest_s_window_options_are_arguments_run_accepts(tmp_path, monkeypatch):
+    """What the Frametrace window passes from the manifest's options parses here."""
+    import json
+
+    manifest = json.loads((Path(ext.__file__).parent / "frametrace-extension.json").read_text())
+    host = FakeHost(tmp_path, [])
+    seen = []
+    monkeypatch.setattr(runner, "run_all", lambda h, p: seen.append(p) or [])
+    for o in manifest["options"]:
+        if o["kind"] == "int":
+            argv = [o["arg"], str(o["default"])]
+        elif o["kind"] == "choice":
+            argv = [o["arg"], next(c["value"] for c in o["choices"] if c["value"])]
+        else:
+            argv = [o["arg"], "MSAA 4x"]
+        assert ext.run(host, argv) != 2, o["arg"]  # 2: argparse refused it
+    assert seen[0].runs == 5 and seen[1].per_launch == 1 and seen[2].label == "MSAA 4x"
