@@ -459,15 +459,24 @@ def test_the_manifest_s_window_options_are_arguments_run_accepts(tmp_path, monke
     import json
 
     manifest = json.loads((Path(ext.__file__).parent / "frametrace-extension.json").read_text())
+    from frametrace_ext_cs2_auto import settingsqueue
+
     host = FakeHost(tmp_path, [])
-    seen = []
+    seen, queued = [], []
     monkeypatch.setattr(runner, "run_all", lambda h, p: seen.append(p) or [])
+    monkeypatch.setattr(settingsqueue, "run_queue",
+                        lambda h, p, ticked, rounds: queued.append(ticked) or
+                        settingsqueue.Outcome([], 0, True))  # fmt: skip
     for o in manifest["options"]:
         if o["kind"] == "int":
             argv = [o["arg"], str(o["default"])]
         elif o["kind"] == "choice":
             argv = [o["arg"], next(c["value"] for c in o["choices"] if c["value"])]
+        elif o["kind"] == "flag":
+            argv = [o["arg"]]
         else:
             argv = [o["arg"], "MSAA 4x"]
         assert ext.run(host, argv) != 2, o["arg"]  # 2: argparse refused it
     assert seen[0].runs == 5 and seen[1].per_launch == 1 and seen[2].label == "MSAA 4x"
+    assert [t[0].arg for t in queued] == [o["arg"] for o in manifest["options"]
+                                          if o["kind"] == "flag"]  # fmt: skip
