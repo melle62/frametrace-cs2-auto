@@ -11,8 +11,9 @@ Start it and walk away: one run takes about 2.5 min with loading.
 ## What it touches
 
 Launches CS2 through Steam with two launch options for that start only (`-condebug`, which
-makes CS2 write `game\csgo\console.log`, and `+map_workshop <id> frametrace_mirage`), reads `console.log`, and
-closes the game window when a run ends. It changes no settings files and never touches the game
+makes CS2 write `game\csgo\console.log`, and `+map_workshop <id> frametrace_mirage`), reads `console.log`,
+checks which program's window is in front while it measures, and closes the game window when a
+run ends. It changes no settings files and never touches the game
 process: no injection, no overlay, no memory reads, no key presses. Frametrace measures with
 PresentMon (Windows' event tracing), which works with VAC running.
 
@@ -69,9 +70,16 @@ are 1% for the average and 3% for 1% lows, so a map that repeats well stays insi
    map leaves unmeasured, stays out), analyzes them and each section, and saves the run.
 5. CS2 is closed with a normal window close (`taskkill` without `/F`), then a cool-down.
 
+Leave CS2 in front while it measures: in the background CS2 slows itself down (to about 40 FPS),
+so the run would measure that. At "ready" it tells you when another window is in front, and you
+have until the measuring starts to click into CS2.
+
 A run fails, and is thrown away, if the map doesn't reach "ready" within 5 min, a marker is
-more than 2 min late, or CS2 closes during the run. Two failed runs in a row stop the queue; so
-does a CS2 that won't close.
+more than 2 min late, CS2 closes during the run, or CS2 isn't the window in front at any check
+once the measuring starts (every 2 s). A failed run is run again, so the bundle still has the
+runs you asked for, up to 2 times in all. Two failed runs in a row stop the queue; so does a CS2
+that won't close, or a map build older than version 1. Checking the window in front needs
+Frametrace with `Host.foreground()`; an older one runs without that check.
 
 ## First runs (dev PC, 2026-12-02)
 
@@ -88,7 +96,14 @@ does a CS2 that won't close.
       190.4-194.7 FPS 1% low (2.2%). Run 4 was 635.6 and 197.8, about 3% faster in every
       section, so all five spread 4.0% and 3.8%. Open: why run 4 was faster.
 - [ ] The runs show in the Frametrace window as one bundle, tagged `Frametrace Mirage v1`.
-- [ ] The runs show in the Frametrace window as one bundle, tagged `Frametrace Mirage v1`.
+- [x] A run with CS2 behind another window is caught. In the third session run 1 had CS2 in the
+      background and saved 40.6 FPS next to 613.6-634.0; the runner now throws such a run away
+      and runs it again.
+- [ ] Repeatability, sessions 2 and 3: one run in five is again 2-3% faster (632.6 and 634.0
+      FPS against 611-619). An `nvidia-smi` log of session 3 shows the same GPU clocks in every
+      run (2745 MHz core, 10501 MHz memory, P0, 52-54 °C), but from about the start marker the
+      fast run kept the GPU about 63% busy against 72% and drew 4-5 W less: less work per frame,
+      not a faster GPU. Next: the present mode per section.
 
 ## Next
 

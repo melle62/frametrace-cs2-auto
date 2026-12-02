@@ -7,10 +7,12 @@ with loading.
     1. CS2 must be closed. Follow game/csgo/console.log from its current end.
     2. steam -applaunch 730 -condebug +map_workshop <id>
     3. "ready" (the camera takes over): start a marked recording.
-    4. "start" ... sections ... "end": note each marker's time on the capture clock.
+    4. "start" ... sections ... "end": note each marker's time on the capture clock. CS2 must
+       stay the window in front: in the background it slows itself down (to about 40 FPS).
     5. Finish the recording with that window: Frametrace keeps only the frames inside it and
        works out each section's numbers.
-    6. Close CS2 with a normal window close, wait, cool down, next run.
+    6. Close CS2 with a normal window close, wait, cool down, next run. A failed run is thrown
+       away and run again, so the bundle still has the runs asked for.
 
 At the end the runs are bundled, so the captures list shows them as one row of N runs.
 """
@@ -35,8 +37,20 @@ class RunFailed(RuntimeError):
     """This run went wrong; the next one may not."""
 
 
-class Stuck(RunFailed):
+class Stop(RunFailed):
+    """No further run would go differently: the queue stops."""
+
+
+class Stuck(Stop):
     """CS2 won't close: no further run can start."""
+
+
+def in_front(host) -> str | None:
+    """The program in front when it isn't CS2, or None when CS2 is, or when it can't be told
+    (no window in front, or a Frametrace from before Host.foreground)."""
+    foreground = getattr(host, "foreground", None)
+    front = foreground() if foreground else None
+    return front if front and front.lower() != EXE else None
 
 
 @dataclass
@@ -52,6 +66,7 @@ class Plan:
     label: str | None = None
     bundle: bool = True
     max_failures: int = 2  # failed runs in a row before the queue stops
+    retries: int = 2  # failed runs that are run again, in all
 
     def launch_args(self) -> list[str]:
         args = ["-condebug", "+map_workshop", self.workshop_id]
@@ -82,6 +97,7 @@ class Watch:
         self.host = host
         self.tail = host.tail(log_path)
         self.seen_running = False
+        self.measuring = False  # from "start": CS2 must be in front
         self._checked = 0.0
 
     def _alive(self) -> None:
@@ -93,6 +109,16 @@ class Watch:
             self.seen_running = True
         elif self.seen_running:
             raise RunFailed("CS2 closed during the run.")
+        if self.measuring:
+            self.check_front()
+
+    def check_front(self) -> None:
+        front = in_front(self.host)
+        if front:
+            raise RunFailed(
+                f"CS2 wasn't the window in front ({front} was), and in the background CS2 "
+                "slows itself down. Leave CS2 in front until the runs finish."
+            )
 
     def next(self, want, timeout: float, what: str) -> markers.Marker:
         """The next marker want() accepts; every other marker goes to self.other."""
@@ -124,7 +150,7 @@ def one_run(host, plan: Plan, log_path: Path) -> Done:
             lambda m: m.is_map("ready") or m.is_map("start"), plan.load_timeout_s, "ready marker"
         )
         if ready.event == "start":
-            raise RunFailed(
+            raise Stop(
                 "The map started without a ready marker: it's an older build. "
                 "Update the Workshop item (version 1 or later)."
             )
@@ -133,7 +159,13 @@ def one_run(host, plan: Plan, log_path: Path) -> Done:
             cap.start()
         except ExtensionError as e:
             raise RunFailed(f"The recording didn't start: {e}") from e
+        front = in_front(host)
+        if front:
+            host.say(f"CS2 isn't the window in front ({front} is): click into CS2 before the "
+                     "measuring starts, or this run is thrown away.")  # fmt: skip
         start = watch.next(lambda m: m.is_map("start"), plan.start_timeout_s, "start marker")
+        watch.measuring = True
+        watch.check_front()
         open_: dict[str, markers.Marker] = {}
         sections: list[Section] = []
 
@@ -175,25 +207,32 @@ def run_all(host, plan: Plan) -> list[Done]:
     except (ExtensionError, OSError) as e:
         raise RunFailed(str(e)) from e
     done: list[Done] = []
-    failures = 0
-    for i in range(plan.runs):
+    failures = 0  # in a row
+    retries = plan.retries
+    while len(done) < plan.runs:
         host.check()
-        host.say(f"Run {i + 1} of {plan.runs}: starting CS2.")
+        n = len(done) + 1
+        again = " again" if failures else ""
+        host.say(f"Run {n} of {plan.runs}{again}: starting CS2.")
         try:
             d = one_run(host, plan, log_path)
         except RunFailed as e:
             failures += 1
-            host.say(f"Run {i + 1} failed: {e}")
-            if isinstance(e, Stuck):
+            host.say(f"Run {n} failed: {e}")
+            if isinstance(e, Stop):
                 break
             if failures >= plan.max_failures:
                 host.say(f"Stopping after {failures} failed runs in a row.")
                 break
+            if retries <= 0:
+                host.say(f"Stopping: {plan.retries} failed runs were run again already.")
+                break
+            retries -= 1
         else:
             failures = 0
             done.append(d)
-            host.say(f"Run {i + 1}: {line(d.result)}")
-        if i + 1 < plan.runs:
+            host.say(f"Run {n}: {line(d.result)}")
+        if len(done) < plan.runs:
             host.sleep(plan.cooldown_s)
     if done and plan.bundle and len(done) > 1:
         host.bundle([d.folder for d in done], label=plan.label)
