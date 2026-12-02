@@ -1,0 +1,15 @@
+{
+  "id": "cs2-auto",
+  "name": "Auto CS2 Benchmark",
+  "version": "0.1.0",
+  "purpose": "Runs the Frametrace CS2 benchmark map again and again and records every run on its own.",
+  "access": "launches CS2 through Steam with launch options (-condebug +map_workshop), reads CS2's console.log, closes the game window; changes no settings files and never touches the game process",
+  "games": [
+    "cs2.exe"
+  ],
+  "author": "melle62",
+  "repo": "https://github.com/melle62/frametrace-cs2-auto",
+  "license": "",
+  "min_frametrace": "0.0.1",
+  "api": 1
+}

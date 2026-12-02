@@ -1,0 +1,7 @@
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint.per-file-ignores]
+# The repo is the extension package; Frametrace imports it as frametrace_ext_cs2_auto.
+"__init__.py" = ["N999"]

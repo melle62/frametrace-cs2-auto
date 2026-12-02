@@ -1,0 +1,224 @@
+"""The run loop against a fake CS2 that writes the map's markers to a real console.log."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+import frametrace_ext_cs2_auto as ext
+import pytest
+from frametrace.extension import LogTail, Stopped
+from frametrace_ext_cs2_auto import runner
+
+SECTIONS = [("1", "long_sightlines"), ("2", "smoke_stack"), ("3", "firefight"),
+            ("4", "close_quarters")]  # fmt: skip
+STEP = 0.02  # seconds between the fake game's lines
+
+
+def script(version=1, ready=True, sections=SECTIONS, end=True):
+    lines = ["Loading map frametrace_mirage", "FRAMETRACE_DEV bots: ok"]
+    if ready:
+        lines.append(f"FRAMETRACE map=frametrace_mirage version={version} event=ready")
+    lines.append(f"FRAMETRACE map=frametrace_mirage version={version} event=start")
+    for sid, name in sections:
+        lines += [
+            f"FRAMETRACE section={sid} name={name} event=start",
+            f"FRAMETRACE section={sid} event=end",
+        ]
+    if end:
+        lines.append(f"FRAMETRACE map=frametrace_mirage version={version} event=end")
+    return lines
+
+
+class FakeCapture:
+    def __init__(self, host, process, benchmark):
+        self.host, self.process, self.benchmark = host, process, benchmark
+        self.started = self.discarded = False
+
+    def start(self):
+        self.started = True
+
+    def finish(self, window):
+        n = len(self.host.finished)
+        folder = self.host.root / f"20261202-04{n:02d}00-cs2"
+        folder.mkdir(parents=True)
+        secs = [{"id": s.id, "name": s.name, "start_s": s.start - window.start,
+                 "end_s": s.end - window.start, "frames": 100, "avg_fps": 400.0 + n,
+                 "p1_fps": 250.0} for s in window.sections]  # fmt: skip
+        result = {"analysis": {"stats": {"avg_fps": 400.0 + n, "p1_fps": 250.0, "p01_fps": 180.0}},
+                  "sections": secs}  # fmt: skip
+        self.host.finished.append((self, window))
+        return folder, result
+
+    def discard(self):
+        self.discarded = True
+
+
+class FakeHost:
+    """The parts of frametrace.extension.Host the runner uses, with CS2 played by a thread."""
+
+    def __init__(self, tmp: Path, games: list[list[str] | None], closes=True):
+        self.root = tmp / "captures"
+        self.data_dir = tmp / "data"
+        self.cs2 = tmp / "cs2"
+        (self.cs2 / "game" / "csgo").mkdir(parents=True)
+        self.log = self.cs2 / "game" / "csgo" / "console.log"
+        self.log.write_text(
+            "from an older session\nFRAMETRACE map=frametrace_mirage version=1 event=end\n"
+        )
+        self.games = list(games)
+        self.closes = closes
+        self.alive = False
+        self.stopping = threading.Event()
+        self.said: list[str] = []
+        self.launches: list[list[str]] = []
+        self.captures: list[FakeCapture] = []
+        self.finished: list = []
+        self.bundled: list = []
+        self.user: list = []
+
+    def say(self, text):
+        self.said.append(text)
+
+    def check(self):
+        if self.stopping.is_set():
+            raise Stopped
+
+    def sleep(self, s):
+        self.check()
+
+    def steam_app_dir(self, appid):
+        return self.cs2 if appid == "730" else None
+
+    def tail(self, path):
+        return LogTail(path, self.stopping)
+
+    def running(self, name):
+        return [1234] if self.alive else []
+
+    def close(self, name, timeout):
+        if self.closes:
+            self.alive = False
+        return self.closes
+
+    def steam_launch(self, appid, args):
+        self.launches.append(args)
+        self.alive = True
+        lines = self.games.pop(0)
+
+        def play():
+            with open(self.log, "w") as f:  # CS2 starts the file again
+                for text in lines or []:
+                    time.sleep(STEP)
+                    f.write(text + "\n")
+                    f.flush()
+
+        threading.Thread(target=play, daemon=True).start()
+
+    def capture(self, process, benchmark=None):
+        c = FakeCapture(self, process, benchmark)
+        self.captures.append(c)
+        return c
+
+    def bundle(self, folders, label=None):
+        self.bundled.append((folders, label))
+        return folders[0].name
+
+    def save_user(self, folders, **fields):
+        self.user.append((folders, fields))
+
+
+def plan(**kw):
+    return runner.Plan(workshop_id="3600000000", cooldown_s=0, load_timeout_s=2,
+                       start_timeout_s=2, marker_timeout_s=2, **kw)  # fmt: skip
+
+
+def test_three_runs_are_recorded_and_bundled(tmp_path):
+    host = FakeHost(tmp_path, [script()] * 3)
+    done = runner.run_all(host, plan(runs=3, label="Repeat"))
+    assert len(done) == 3
+    assert host.launches == [["-condebug", "+map_workshop", "3600000000"]] * 3
+    assert [c.benchmark for c in host.captures] == ["Frametrace Mirage v1"] * 3
+    for cap, window in host.finished:
+        assert cap.started and not cap.discarded
+        assert [(s.id, s.name) for s in window.sections] == SECTIONS
+        assert window.start < window.sections[0].start <= window.sections[-1].end <= window.end
+    assert host.bundled == [([d.folder for d in done], "Repeat")]
+    assert host.said[0] == "Run 1 of 3: starting CS2."
+    assert any(s.startswith("Run 2: 401.0 FPS average, 1% low 250.0, long_sightlines 401.0")
+               for s in host.said)  # fmt: skip
+    spread = next(s for s in host.said if s.startswith("Spread over 3 runs"))
+    assert "average 0.5%" in spread and "1% low 0.0%" in spread
+    assert any(s.startswith("  section 4 close_quarters") for s in host.said)
+    assert not host.alive
+
+
+def test_a_map_that_never_loads_stops_after_two_failures(tmp_path):
+    host = FakeHost(tmp_path, [None, None, script()])
+    assert runner.run_all(host, plan(runs=3)) == []
+    assert host.said[-1] == "Stopping after 2 failed runs in a row."
+    assert "No ready marker from the map within 2 s." in host.said[1]
+    assert host.captures == []  # nothing recorded: PresentMon starts on "ready"
+    assert not host.alive  # CS2 closed after each failed run
+
+
+def test_an_older_map_build_is_refused(tmp_path):
+    host = FakeHost(tmp_path, [script(version=0, ready=False)])
+    assert runner.run_all(host, plan(runs=1)) == []
+    assert "older build" in host.said[1]
+
+
+def test_a_run_cut_short_is_discarded(tmp_path):
+    host = FakeHost(tmp_path, [script(end=False), script()])
+    done = runner.run_all(host, plan(runs=2))
+    assert len(done) == 1
+    assert host.captures[0].discarded and not host.captures[1].discarded
+    assert host.bundled == []  # one run: nothing to bundle
+
+
+def test_cs2_closing_mid_run_fails_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner.Watch, "CHECK_S", 0.0)
+    host = FakeHost(tmp_path, [script()])
+    real = host.steam_launch
+
+    def launch_then_crash(appid, args):
+        real(appid, args)
+        threading.Timer(4 * STEP, lambda: setattr(host, "alive", False)).start()
+
+    host.steam_launch = launch_then_crash
+    assert runner.run_all(host, plan(runs=1)) == []
+    assert host.said[1] == "Run 1 failed: CS2 closed during the run."
+
+
+def test_cs2_that_wont_close_stops_the_queue(tmp_path):
+    host = FakeHost(tmp_path, [script()] * 3, closes=False)
+    assert runner.run_all(host, plan(runs=3)) == []
+    assert "didn't close" in host.said[1] and len(host.launches) == 1
+
+
+def test_cs2_must_be_closed_first(tmp_path):
+    host = FakeHost(tmp_path, [])
+    host.alive = True
+    with pytest.raises(runner.RunFailed, match="Close CS2 first"):
+        runner.run_all(host, plan())
+
+
+def test_the_workshop_id_is_asked_once_then_remembered(tmp_path, monkeypatch):
+    host = FakeHost(tmp_path, [])
+    assert ext.run(host, []) == 2
+    assert "--workshop-id" in host.said[-1]
+    seen = []
+    monkeypatch.setattr(runner, "run_all", lambda h, p: seen.append(p) or [])
+    ext.run(host, ["--workshop-id", "3600000000", "--runs", "2", "--map-name", "frametrace_mirage"])
+    assert json.loads((host.data_dir / "config.json").read_text()) == {"workshop_id": "3600000000"}
+    ext.run(host, [])
+    assert [p.workshop_id for p in seen] == ["3600000000"] * 2
+    assert seen[0].launch_args() == [
+        "-condebug",
+        "+map_workshop",
+        "3600000000",
+        "frametrace_mirage",
+    ]
+    assert ext.run(host, ["--help"]) == 0
