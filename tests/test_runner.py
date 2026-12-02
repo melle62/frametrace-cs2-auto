@@ -480,3 +480,44 @@ def test_the_manifest_s_window_options_are_arguments_run_accepts(tmp_path, monke
     assert seen[0].runs == 5 and seen[1].per_launch == 1 and seen[2].label == "MSAA 4x"
     assert [t[0].arg for t in queued] == [o["arg"] for o in manifest["options"]
                                           if o["kind"] == "flag"]  # fmt: skip
+
+
+class FocusHost(FakeHost):
+    """A Frametrace with Host.focus: CS2 opens behind another window and is brought forward."""
+
+    def __init__(self, *a, works=True, **kw):
+        super().__init__(*a, **kw)
+        self.works = works
+        self.focused: list[str] = []
+
+    def focus(self, name):
+        self.focused.append(name)
+        if self.works:
+            self.front = "cs2.exe"
+        return self.works
+
+
+def test_cs2_opening_behind_another_window_is_brought_to_the_front(tmp_path):
+    """Dev PC, 2026-12-02: every launch opened CS2 behind the window Start was clicked in."""
+    host = FocusHost(tmp_path, [script()] * 2)
+    host.fronts = ["Frametrace.exe", "Frametrace.exe"]
+    done = runner.run_all(host, plan(runs=2, per_launch=1))
+    assert len(done) == 2 and not any(c.discarded for c in host.captures)
+    assert host.focused == ["cs2.exe", "cs2.exe"]
+    assert host.said.count("CS2 brought to the front (Frametrace.exe was in front).") == 2
+    assert not any("click into CS2" in s for s in host.said)
+
+
+def test_cs2_already_in_front_is_left_alone(tmp_path):
+    host = FocusHost(tmp_path, [script()])
+    assert len(runner.run_all(host, plan(runs=1))) == 1
+    assert host.focused == [] and not any("front" in s for s in host.said)
+
+
+def test_when_focus_doesn_t_work_the_user_is_asked_to_click(tmp_path):
+    host = FocusHost(tmp_path, [script()] * 3, works=False)
+    host.fronts = ["Frametrace.exe"]
+    done = runner.run_all(host, plan(runs=1))
+    assert len(done) == 1 and host.captures[0].discarded  # as before focus existed
+    assert host.focused == ["cs2.exe"] * runner.FOCUS_TRIES
+    assert host.said[1].startswith("CS2 isn't the window in front (Frametrace.exe is): click")
