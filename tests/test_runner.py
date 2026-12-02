@@ -74,6 +74,9 @@ class FakeHost:
         self.closes = closes
         self.fail_analysis = False
         self.alive = False
+        self.fronts: list[str | None] = []  # the window in front for each launch; then cs2.exe
+        self.front: str | None = None
+        self.generation = 0
         self.stopping = threading.Event()
         self.said: list[str] = []
         self.launches: list[list[str]] = []
@@ -104,17 +107,25 @@ class FakeHost:
     def close(self, name, timeout):
         if self.closes:
             self.alive = False
+            self.generation += 1  # the closed game writes nothing more
         return self.closes
+
+    def foreground(self):
+        return self.front
 
     def steam_launch(self, appid, args):
         self.launches.append(args)
         self.alive = True
+        self.front = self.fronts.pop(0) if self.fronts else "cs2.exe"
         lines = self.games.pop(0)
+        mine = self.generation
 
         def play():
             with open(self.log, "w") as f:  # CS2 starts the file again
                 for text in lines or []:
                     time.sleep(STEP)
+                    if self.generation != mine:
+                        return
                     f.write(text + "\n")
                     f.flush()
 
@@ -176,12 +187,25 @@ def test_an_older_map_build_is_refused(tmp_path):
     assert "older build" in host.said[1]
 
 
-def test_a_run_cut_short_is_discarded(tmp_path):
-    host = FakeHost(tmp_path, [script(end=False), script()])
+def test_a_run_cut_short_is_thrown_away_and_run_again(tmp_path):
+    host = FakeHost(tmp_path, [script(end=False), script(), script()])
     done = runner.run_all(host, plan(runs=2))
-    assert len(done) == 1
+    assert len(done) == 2
     assert host.captures[0].discarded and not host.captures[1].discarded
-    assert host.bundled == []  # one run: nothing to bundle
+    assert host.said[:3] == [
+        "Run 1 of 2: starting CS2.",
+        "Run 1 failed: No next marker from the map within 2 s.",
+        "Run 1 of 2 again: starting CS2.",
+    ]
+    assert host.bundled == [([d.folder for d in done], None)]
+
+
+def test_failed_runs_are_run_again_only_twice_in_all(tmp_path):
+    games = [script(end=False), script(), script(end=False), script(), script(end=False), script()]
+    host = FakeHost(tmp_path, games)
+    done = runner.run_all(host, plan(runs=3))
+    assert len(done) == 2 and len(host.launches) == 5
+    assert "Stopping: 2 failed runs were run again already." in host.said
 
 
 def test_cs2_closing_mid_run_fails_the_run(tmp_path, monkeypatch):
@@ -193,9 +217,11 @@ def test_cs2_closing_mid_run_fails_the_run(tmp_path, monkeypatch):
         real(appid, args)
         threading.Timer(4 * STEP, lambda: setattr(host, "alive", False)).start()
 
+    host.games.append(script())
     host.steam_launch = launch_then_crash
     assert runner.run_all(host, plan(runs=1)) == []
     assert host.said[1] == "Run 1 failed: CS2 closed during the run."
+    assert host.said[-1] == "Stopping after 2 failed runs in a row."
 
 
 def test_cs2_that_wont_close_stops_the_queue(tmp_path):
@@ -239,9 +265,64 @@ def test_the_published_map_runs_unless_told_otherwise(tmp_path, monkeypatch):
 
 
 def test_a_failed_analysis_fails_only_that_run(tmp_path):
-    host = FakeHost(tmp_path, [script()] * 2)
+    host = FakeHost(tmp_path, [script()] * 3)
     host.fail_analysis = True
     done = runner.run_all(host, plan(runs=2))
-    assert len(done) == 1
+    assert len(done) == 2 and len(host.launches) == 3
     assert host.said[1] == "Run 1 failed: The capture failed: No game found"
     assert not host.captures[0].discarded  # finish() had stopped it already
+
+
+def test_cs2_in_the_background_when_measuring_starts_is_run_again(tmp_path):
+    """Dev PC, 2026-12-02: a run with CS2 behind the console measured 40.6 FPS against ~620."""
+    host = FakeHost(tmp_path, [script()] * 3)
+    host.fronts = ["WindowsTerminal.exe"]
+    done = runner.run_all(host, plan(runs=2))
+    assert len(done) == 2 and host.captures[0].discarded
+    assert host.said[1] == (
+        "CS2 isn't the window in front (WindowsTerminal.exe is): click into CS2 before the "
+        "measuring starts, or this run is thrown away."
+    )
+    assert host.said[2].startswith(
+        "Run 1 failed: CS2 wasn't the window in front (WindowsTerminal.exe was)"
+    )
+    assert host.said[3] == "Run 1 of 2 again: starting CS2."
+
+
+def test_cs2_clicked_before_measuring_starts_counts(tmp_path):
+    host = FakeHost(tmp_path, [script()])
+    host.fronts = ["WindowsTerminal.exe"]
+    real = host.capture
+
+    def capture_then_click(process, benchmark=None):  # the user clicks into CS2 at "ready"
+        c = real(process, benchmark)
+        threading.Timer(STEP / 2, lambda: setattr(host, "front", "cs2.exe")).start()
+        return c
+
+    host.capture = capture_then_click
+    assert len(runner.run_all(host, plan(runs=1))) == 1
+    assert "click into CS2" in host.said[1]
+
+
+def test_cs2_leaving_the_front_mid_run_fails_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner.Watch, "CHECK_S", 0.0)
+    host = FakeHost(tmp_path, [script()] * 2)
+    real = host.steam_launch
+    first = []
+
+    def launch_then_alt_tab(appid, args):
+        real(appid, args)
+        if not first:
+            first.append(1)
+            threading.Timer(6 * STEP, lambda: setattr(host, "front", "explorer.exe")).start()
+
+    host.steam_launch = launch_then_alt_tab
+    done = runner.run_all(host, plan(runs=1))
+    assert len(done) == 1 and host.captures[0].discarded
+    assert "(explorer.exe was)" in host.said[1]
+
+
+def test_an_older_frametrace_without_foreground_still_runs(tmp_path):
+    host = FakeHost(tmp_path, [script()])
+    host.foreground = None  # Host before foreground(): nothing to check against
+    assert len(runner.run_all(host, plan(runs=1))) == 1
