@@ -45,8 +45,8 @@ def settings_of(text: str) -> dict[str, str]:
 
 class QueueCapture(FakeCapture):
     """Saves what Frametrace would: numbers from the settings CS2 ran with (a drift of 1 FPS
-    per launch, MSAA 2X 5% faster, Shadows Medium 2% faster), and the settings read from
-    cs2_video.txt once CS2 has closed."""
+    per launch, MSAA 2X 5% faster with 4% less PC latency, Shadows Medium 2% faster), and the
+    settings read from cs2_video.txt once CS2 has closed."""
 
     def finish(self, window, game_report=None):
         h = self.host
@@ -56,9 +56,10 @@ class QueueCapture(FakeCapture):
         fps *= 1.02 if ran["videocfg_shadow_quality"] == "1" else 1.0
         folder = h.root / f"20261202-22{len(h.finished):02d}00-cs2"
         folder.mkdir(parents=True)
-        result = {
-            "analysis": {"stats": {"avg_fps": fps, "p1_fps": 200.0, "p01_fps": 150.0,
-                                   "pc_latency_ms": 6.0}},
+        latency = 6.0 * (0.96 if ran["msaa_samples"] == "2" else 1.0)
+        result = {  # where Frametrace saves them (report.build_result, analyze.Analysis)
+            "analysis": {"stats": {"avg_fps": fps, "p1_fps": 200.0, "p01_fps": 150.0},
+                         "display": {"pc_latency_ms": latency}},
             "game_settings": {"reader": "Source 2 video config",
                               "settings": [[k, v] for k, v in settings_of(
                                   h.video.read_text(encoding="utf-8")).items()]},
@@ -216,7 +217,7 @@ def test_the_queue_alternates_runs_binds_them_and_puts_the_file_back(tmp_path):
     # the drift (1 FPS a launch) cancels against the runs on either side: exactly +5.0% and +2.0%
     assert end[2] == ("Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA, 2 runs: average "
                       "+5.0% (+5.0 to +5.0), 1% low +0.0% (+0.0 to +0.0) within noise, "
-                      "PC latency +0.0% (+0.0 to +0.0) within noise")  # fmt: skip
+                      "PC latency -4.0% (-4.0 to -4.0)")  # fmt: skip
     assert end[3].startswith("Global Shadow Quality High → Medium, 2 runs: average +2.0%")
 
 

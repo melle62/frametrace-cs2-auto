@@ -101,7 +101,9 @@ def organize(host, saved: list[Saved], test: video.Test | None, a_label: str) ->
 
 
 def _stat(done: runner.Done, key: str) -> float | None:
-    v = (done.result.get("analysis") or {}).get("stats", {}).get(key)
+    """A run's number from result.json: frame stats, or PC latency (under "display")."""
+    an = done.result.get("analysis") or {}
+    v = (an.get("stats") or {}).get(key, (an.get("display") or {}).get(key))
     return float(v) if isinstance(v, (int, float)) and v > 0 else None
 
 
