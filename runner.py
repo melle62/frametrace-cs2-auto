@@ -17,7 +17,6 @@ At the end the runs are bundled, so the captures list shows them as one row of N
 
 from __future__ import annotations
 
-import json
 import statistics
 import time
 from dataclasses import dataclass, field
@@ -250,18 +249,3 @@ def spread(done: list[Done]) -> list[str]:
             f"(runs differ by {max(lengths) - min(lengths):.3f} s)"
         )
     return out
-
-
-# --- settings kept between runs -----------------------------------------------------------
-
-
-def load_config(host) -> dict:
-    try:
-        return json.loads((host.data_dir / "config.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def save_config(host, config: dict) -> None:
-    host.data_dir.mkdir(parents=True, exist_ok=True)
-    (host.data_dir / "config.json").write_text(json.dumps(config, indent=1), encoding="utf-8")

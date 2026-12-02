@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from pathlib import Path
@@ -212,17 +211,17 @@ def test_cs2_must_be_closed_first(tmp_path):
         runner.run_all(host, plan())
 
 
-def test_the_workshop_id_is_asked_once_then_remembered(tmp_path, monkeypatch):
+def test_the_published_map_runs_unless_told_otherwise(tmp_path, monkeypatch):
     host = FakeHost(tmp_path, [])
-    assert ext.run(host, []) == 2
-    assert "--workshop-id" in host.said[-1]
     seen = []
     monkeypatch.setattr(runner, "run_all", lambda h, p: seen.append(p) or [])
-    ext.run(host, ["--workshop-id", "3600000000", "--runs", "2", "--map-name", "frametrace_mirage"])
-    assert json.loads((host.data_dir / "config.json").read_text()) == {"workshop_id": "3600000000"}
     ext.run(host, [])
-    assert [p.workshop_id for p in seen] == ["3600000000"] * 2
-    assert seen[0].launch_args() == [
+    ext.run(host, ["--workshop-id", "3600000000", "--runs", "2", "--map-name", "frametrace_mirage"])
+    ext.run(host, [])  # a test upload isn't remembered
+    assert [p.workshop_id for p in seen] == ["3849621772", "3600000000", "3849621772"]
+    assert ext.run(host, ["--workshop-id", "abc"]) == 2
+    assert host.said[-1] == "A Workshop ID is a number, like 3849621772."
+    assert seen[1].launch_args() == [
         "-condebug",
         "+map_workshop",
         "3600000000",
