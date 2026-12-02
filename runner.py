@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from frametrace.extension import Section, Window
+from frametrace.extension import ExtensionError, Section, Window
 
 from . import markers
 
@@ -130,7 +130,10 @@ def one_run(host, plan: Plan, log_path: Path) -> Done:
                 "Update the Workshop item (version 1 or later)."
             )
         cap = host.capture(EXE, benchmark=f"Frametrace Mirage v{ready.version or 0}")
-        cap.start()
+        try:
+            cap.start()
+        except ExtensionError as e:
+            raise RunFailed(f"The recording didn't start: {e}") from e
         start = watch.next(lambda m: m.is_map("start"), plan.start_timeout_s, "start marker")
         open_: dict[str, markers.Marker] = {}
         sections: list[Section] = []
@@ -148,7 +151,11 @@ def one_run(host, plan: Plan, log_path: Path) -> Done:
         end = watch.next(section, plan.marker_timeout_s, "next marker")
         if not sections:
             raise RunFailed("The map marked no sections.")
-        folder, result = cap.finish(Window(start.t, end.t, sections))
+        try:
+            folder, result = cap.finish(Window(start.t, end.t, sections))
+        except ExtensionError as e:
+            cap = None  # finish() already stopped it
+            raise RunFailed(f"The capture failed: {e}") from e
         cap = None
         return Done(folder, result, ready.version)
     finally:
@@ -164,6 +171,10 @@ def run_all(host, plan: Plan) -> list[Done]:
     if host.running(EXE):
         raise RunFailed("Close CS2 first: every run starts it fresh.")
     log_path = cs2_log(host)
+    try:
+        host.presentmon_exe()  # PresentMon is there and may record, before CS2 starts
+    except (ExtensionError, OSError) as e:
+        raise RunFailed(str(e)) from e
     done: list[Done] = []
     failures = 0
     for i in range(plan.runs):

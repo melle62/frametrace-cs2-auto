@@ -9,7 +9,7 @@ from pathlib import Path
 
 import frametrace_ext_cs2_auto as ext
 import pytest
-from frametrace.extension import LogTail, Stopped
+from frametrace.extension import ExtensionError, LogTail, Stopped
 from frametrace_ext_cs2_auto import runner
 
 SECTIONS = [("1", "long_sightlines"), ("2", "smoke_stack"), ("3", "firefight"),
@@ -41,6 +41,9 @@ class FakeCapture:
         self.started = True
 
     def finish(self, window):
+        if self.host.fail_analysis:
+            self.host.fail_analysis = False
+            raise ExtensionError("No game found")
         n = len(self.host.finished)
         folder = self.host.root / f"20261202-04{n:02d}00-cs2"
         folder.mkdir(parents=True)
@@ -70,6 +73,7 @@ class FakeHost:
         )
         self.games = list(games)
         self.closes = closes
+        self.fail_analysis = False
         self.alive = False
         self.stopping = threading.Event()
         self.said: list[str] = []
@@ -116,6 +120,9 @@ class FakeHost:
                     f.flush()
 
         threading.Thread(target=play, daemon=True).start()
+
+    def presentmon_exe(self):
+        return Path("PresentMon.exe")
 
     def capture(self, process, benchmark=None):
         c = FakeCapture(self, process, benchmark)
@@ -222,3 +229,12 @@ def test_the_workshop_id_is_asked_once_then_remembered(tmp_path, monkeypatch):
         "frametrace_mirage",
     ]
     assert ext.run(host, ["--help"]) == 0
+
+
+def test_a_failed_analysis_fails_only_that_run(tmp_path):
+    host = FakeHost(tmp_path, [script()] * 2)
+    host.fail_analysis = True
+    done = runner.run_all(host, plan(runs=2))
+    assert len(done) == 1
+    assert host.said[1] == "Run 1 failed: The capture failed: No game found"
+    assert not host.captures[0].discarded  # finish() had stopped it already
