@@ -3,9 +3,10 @@
     python -m frametrace ext run cs2-auto --runs 5
 
 Runs the Frametrace CS2 benchmark map (frametrace_mirage, from the Steam Workshop) the given
-number of times. Every run is a fresh CS2 launch; Frametrace records the map's four sections
-(the camera cuts between them aren't measured) and the numbers of each, and bundles the runs.
-Subscribe to the map on the Workshop first, so Steam downloads it.
+number of times. Frametrace records the map's four sections (the camera cuts between them aren't
+measured) and the numbers of each, keeps CS2's own VProf report with each run, and bundles the
+runs. Version 2 of the map repeats itself, so CS2 launches once. Subscribe to the map on the
+Workshop first, so Steam downloads it.
 """
 
 from __future__ import annotations
@@ -31,7 +32,9 @@ def run(host, argv: list[str]) -> int:
     )
     ap.add_argument("--label", help="a name for the bundle of runs in the captures list")
     ap.add_argument("--no-bundle", action="store_true", help="leave the runs as separate rows")
-    ap.add_argument("--cooldown", type=float, default=15, help="seconds between runs (15)")
+    ap.add_argument(
+        "--cooldown", type=float, default=15, help="seconds between two launches of CS2 (15)"
+    )
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:  # --help, or a wrong option: argparse has said why

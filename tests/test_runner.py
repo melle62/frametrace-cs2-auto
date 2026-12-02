@@ -34,12 +34,19 @@ def script(version=1, ready=True, sections=SECTIONS, end=True):
 class FakeCapture:
     def __init__(self, host, process, benchmark):
         self.host, self.process, self.benchmark = host, process, benchmark
-        self.started = self.discarded = False
+        self.started = self.discarded = self.stopped = False
+        self.game_alive_at_finish = None
+        self.game_report = None
 
     def start(self):
         self.started = True
 
-    def finish(self, window):
+    def stop(self):
+        self.stopped = True
+
+    def finish(self, window, game_report=None):
+        self.game_alive_at_finish = self.host.alive
+        self.game_report = game_report
         if self.host.fail_analysis:
             self.host.fail_analysis = False
             raise ExtensionError("No game found")
@@ -51,6 +58,13 @@ class FakeCapture:
                  "p1_fps": 250.0} for s in window.sections]  # fmt: skip
         result = {"analysis": {"stats": {"avg_fps": 400.0 + n, "p1_fps": 250.0, "p01_fps": 180.0}},
                   "sections": secs}  # fmt: skip
+        if game_report:  # as Frametrace saves it, with PresentMon over the same seconds
+            g = {k: v for k, v in game_report.items() if k != "span"}
+            if game_report.get("span"):
+                a, b = game_report["span"]
+                g["span_s"] = [0.0, b - a]
+                g["presentmon"] = {"frames": 100, "avg_fps": 650.0, "p1_fps": 209.0}
+            result["game_report"] = g
         self.host.finished.append((self, window))
         return folder, result
 
@@ -147,9 +161,34 @@ class FakeHost:
         self.user.append((folders, fields))
 
 
+REPORT = """\
+12/02 18:32:25 [VProf] -- Performance report --
+12/02 18:32:25 [VProf] Summary of 81782 frames and 125 1-second intervals.  (1245 frames excluded from analysis.)
+12/02 18:32:25 [VProf] FPS: Avg=657.2, P1=210.9
+12/02 18:32:25 [VProf]
+12/02 18:32:25 [VProf]          FrameTotal   1.52   4.74    81782   1.52   4.74     4.96   8.43      125   4.96   8.43
+12/02 18:32:25 [VProf]   Server Simulation   0.14   1.87     7964   1.43   2.71     1.99   3.78      125   1.99   3.78
+12/02 18:32:25 [VProf]
+12/02 18:32:25 [HostStateManager] CHostStateMgr::QueueNewRequest( Loading (frametrace_mirage), 5 )
+12/02 18:32:25 [VProf] VProfLite stopped.""".splitlines()
+
+
+def script_v2(loops=2, report=True, last_ends=True):
+    """Version 2: the map loads itself again at its end marker; CS2 prints its report then."""
+    lines = ["Loading map frametrace_mirage"]
+    for k in range(loops):
+        lines += ["12/02 18:30:19 [VProf] VProfLite started."]
+        run = script(version=2, end=last_ends or k < loops - 1)[2:]
+        lines += run
+        if report and (last_ends or k < loops - 1):
+            lines += REPORT
+    return lines
+
+
 def plan(**kw):
     return runner.Plan(workshop_id="3600000000", cooldown_s=0, load_timeout_s=2,
-                       start_timeout_s=2, marker_timeout_s=2, **kw)  # fmt: skip
+                       start_timeout_s=2, marker_timeout_s=2, report_timeout_s=1,
+                       next_timeout_s=2, **kw)  # fmt: skip
 
 
 def test_three_runs_are_recorded_and_bundled(tmp_path):
@@ -157,7 +196,8 @@ def test_three_runs_are_recorded_and_bundled(tmp_path):
     done = runner.run_all(host, plan(runs=3, label="Repeat"))
     assert len(done) == 3
     assert host.launches == [["-condebug", "+map_workshop", "3600000000", "frametrace_mirage"]] * 3
-    assert [c.benchmark for c in host.captures] == ["Frametrace Mirage v1"] * 3
+    assert [f["benchmark"] for _, f in host.user] == ["Frametrace Mirage v1"] * 3
+    assert all(c.game_alive_at_finish is False for c in host.captures)  # analyzed after closing
     for cap, window in host.finished:
         assert cap.started and not cap.discarded
         assert [(s.id, s.name) for s in window.sections] == SECTIONS
@@ -226,8 +266,9 @@ def test_cs2_closing_mid_run_fails_the_run(tmp_path, monkeypatch):
 
 def test_cs2_that_wont_close_stops_the_queue(tmp_path):
     host = FakeHost(tmp_path, [script()] * 3, closes=False)
-    assert runner.run_all(host, plan(runs=3)) == []
-    assert "didn't close" in host.said[1] and len(host.launches) == 1
+    done = runner.run_all(host, plan(runs=3))
+    assert len(done) == 1  # the run it recorded before CS2 wouldn't close is kept
+    assert "didn't close" in host.said[2] and len(host.launches) == 1
 
 
 def test_cs2_must_be_closed_first(tmp_path):
@@ -269,7 +310,7 @@ def test_a_failed_analysis_fails_only_that_run(tmp_path):
     host.fail_analysis = True
     done = runner.run_all(host, plan(runs=2))
     assert len(done) == 2 and len(host.launches) == 3
-    assert host.said[1] == "Run 1 failed: The capture failed: No game found"
+    assert "Run 1 failed: The capture failed: No game found" in host.said
     assert not host.captures[0].discarded  # finish() had stopped it already
 
 
@@ -326,3 +367,59 @@ def test_an_older_frametrace_without_foreground_still_runs(tmp_path):
     host = FakeHost(tmp_path, [script()])
     host.foreground = None  # Host before foreground(): nothing to check against
     assert len(runner.run_all(host, plan(runs=1))) == 1
+
+
+def test_version_2_runs_every_run_in_one_launch_with_cs2_s_report(tmp_path):
+    host = FakeHost(tmp_path, [script_v2(loops=4)])
+    done = runner.run_all(host, plan(runs=3))
+    assert len(done) == 3 and len(host.launches) == 1
+    assert len(host.captures) == 3  # the map's 4th load (it reloads after run 3) isn't recorded
+    assert all(c.stopped and c.game_alive_at_finish is False for c in host.captures)
+    assert [d.loop for d in done] == [1, 2, 3]
+    for c in host.captures:
+        g = c.game_report
+        assert g["source"] == "CS2 VProf" and g["avg_fps"] == 657.2 and g["p1_fps"] == 210.9
+        assert g["frames"] == 81782 and g["seconds"] == 125 and g["excluded_frames"] == 1245
+        a, b = g["span"]
+        assert 0 < b - a < 5  # from "VProfLite started." to the report, on the capture clock
+        assert g["timings"][1]["name"] == "Server Simulation"
+        assert g["timings"][1]["active_frames"] == 7964
+    assert "Run 1: recorded. CS2's own count: 657.2 FPS average, P1 210.9 over 125 s" in (
+        " ".join(host.said)
+    )
+    assert any(s.startswith("Run 1 (first run after the launch): 400.0 FPS average")
+               for s in host.said)  # fmt: skip
+    assert any("VProf 657.2 / P1 210.9, PresentMon 650.0 / P1 209.0" in s for s in host.said)
+    assert any(s.startswith("  CS2's own count (VProf, each whole map): average 0.0%")
+               for s in host.said)  # fmt: skip
+    assert any(s.startswith("First run after a launch: 400.0 FPS average (1), later runs 401.5")
+               for s in host.said)  # fmt: skip
+    assert [f["benchmark"] for _, f in host.user] == ["Frametrace Mirage v2"] * 3
+    assert host.bundled == [([d.folder for d in done], None)]
+    assert not host.alive
+
+
+def test_version_2_keeps_the_runs_before_a_failure_and_launches_again(tmp_path):
+    host = FakeHost(tmp_path, [script_v2(loops=2, last_ends=False), script_v2(loops=2)])
+    done = runner.run_all(host, plan(runs=3))
+    assert len(done) == 3 and len(host.launches) == 2
+    assert [d.loop for d in done] == [1, 1, 2]
+    assert host.captures[1].discarded and not host.captures[0].discarded
+    assert "Run 2 failed: No next marker from the map within 2 s." in host.said
+    assert "Run 2 of 3 again: starting CS2." in host.said
+
+
+def test_version_2_without_a_report_launches_again(tmp_path):
+    """No report: the map didn't load itself again, so no next run would come."""
+    host = FakeHost(tmp_path, [script_v2(loops=1, report=False), script_v2(loops=1)])
+    done = runner.run_all(host, plan(runs=2))
+    assert len(done) == 2 and len(host.launches) == 2
+    assert "The map didn't load itself again: CS2 is launched again instead." in host.said
+    assert host.captures[0].game_report is None and host.captures[1].game_report
+
+
+def test_an_older_frametrace_without_stop_is_told_to_update(tmp_path):
+    host = FakeHost(tmp_path, [script()])
+    host.capture = lambda process, benchmark=None: object()  # a Capture without stop()
+    assert runner.run_all(host, plan(runs=2)) == []
+    assert "needs a newer Frametrace" in host.said[1] and not host.alive
