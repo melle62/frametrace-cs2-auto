@@ -23,7 +23,9 @@ else.
 ## Install
 
 Needs Frametrace with the extension API (`python -m frametrace ext` answers), Steam and CS2, and
-the map: subscribe to it on the Workshop once so Steam downloads it.
+the map: subscribe to
+[Frametrace CS2 Benchmark – Mirage](https://steamcommunity.com/sharedfiles/filedetails/?id=3849621772)
+(Workshop ID 3849621772) once, so Steam downloads it.
 
 ```powershell
 git clone https://github.com/melle62/frametrace-cs2-auto
@@ -33,15 +35,14 @@ python -m frametrace ext install frametrace-cs2-auto
 ## Run
 
 ```powershell
-python -m frametrace ext run cs2-auto --workshop-id <the map's Workshop ID> --runs 5
-python -m frametrace ext run cs2-auto --runs 5          # the ID is remembered
+python -m frametrace ext run cs2-auto --runs 5
 python -m frametrace ext run cs2-auto --help
 ```
 
 | Option | |
 |---|---|
 | `--runs N` | how many runs (5) |
-| `--workshop-id ID` | the map's Workshop ID, remembered after the first use |
+| `--workshop-id ID` | run another Workshop item, a test upload say (default 3849621772, for that run only) |
 | `--map-name NAME` | add the map's name after the ID, if CS2 needs it |
 | `--label TEXT` | a name for the bundle in the captures list |
 | `--no-bundle` | leave the runs as separate rows |

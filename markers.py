@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass
 
 MAP = "frametrace_mirage"
+WORKSHOP_ID = "3849621772"  # Frametrace CS2 Benchmark – Mirage, published 2026-12-02
 PREFIX = "FRAMETRACE "
 _FIELD = re.compile(r"([A-Za-z_]+)=(\S+)")
 
