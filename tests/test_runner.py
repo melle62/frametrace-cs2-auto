@@ -423,3 +423,32 @@ def test_an_older_frametrace_without_stop_is_told_to_update(tmp_path):
     host.capture = lambda process, benchmark=None: object()  # a Capture without stop()
     assert runner.run_all(host, plan(runs=2)) == []
     assert "needs a newer Frametrace" in host.said[1] and not host.alive
+
+
+def test_runs_per_launch_launches_cs2_again_and_keeps_each_report(tmp_path):
+    host = FakeHost(tmp_path, [script_v2(loops=3)] * 3)
+    done = runner.run_all(host, plan(runs=3, per_launch=1))
+    assert len(done) == 3 and len(host.launches) == 3
+    assert [d.loop for d in done] == [1, 1, 1]
+    assert all(c.game_report and c.game_report.get("span") for c in host.captures)
+    assert not any(s.startswith("First run after a launch") for s in host.said)
+
+
+def test_a_profiler_start_after_ready_still_counts(tmp_path):
+    """Dev PC, 2026-12-02: with CS2 behind the terminal while loading, CS2 started its profiler
+    after "ready", and the run lost its comparison with PresentMon."""
+    lines = script_v2(loops=1)
+    i = lines.index("12/02 18:30:19 [VProf] VProfLite started.")
+    lines.insert(i + 2, lines.pop(i))  # after the ready marker
+    host = FakeHost(tmp_path, [lines])
+    assert len(runner.run_all(host, plan(runs=1))) == 1
+    assert host.captures[0].game_report.get("span")
+
+
+def test_runs_per_launch_option(tmp_path, monkeypatch):
+    host = FakeHost(tmp_path, [])
+    seen = []
+    monkeypatch.setattr(runner, "run_all", lambda h, p: seen.append(p) or [])
+    ext.run(host, ["--runs-per-launch", "1"])
+    assert seen[0].per_launch == 1
+    assert ext.run(host, ["--runs-per-launch", "0"]) == 2
