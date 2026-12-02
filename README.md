@@ -11,7 +11,7 @@ Start it and walk away: one run takes about 2.5 min with loading.
 ## What it touches
 
 Launches CS2 through Steam with two launch options for that start only (`-condebug`, which
-makes CS2 write `game\csgo\console.log`, and `+map_workshop <id>`), reads `console.log`, and
+makes CS2 write `game\csgo\console.log`, and `+map_workshop <id> frametrace_mirage`), reads `console.log`, and
 closes the game window when a run ends. It changes no settings files and never touches the game
 process: no injection, no overlay, no memory reads, no key presses. Frametrace measures with
 PresentMon (Windows' event tracing), which works with VAC running.
@@ -43,7 +43,7 @@ python -m frametrace ext run cs2-auto --help
 |---|---|
 | `--runs N` | how many runs (5) |
 | `--workshop-id ID` | run another Workshop item, a test upload say (default 3849621772, for that run only) |
-| `--map-name NAME` | add the map's name after the ID, if CS2 needs it |
+| `--map-name NAME` | the map's name after the Workshop ID (`frametrace_mirage`; CS2 goes back to the menu without it) |
 | `--label TEXT` | a name for the bundle in the captures list |
 | `--no-bundle` | leave the runs as separate rows |
 | `--cooldown S` | seconds between runs (15) |
@@ -60,7 +60,7 @@ are 1% for the average and 3% for 1% lows, so a map that repeats well stays insi
 ## How a run works
 
 1. Follow `console.log` from its current end, then `steam -applaunch 730 -condebug
-   +map_workshop <id>`.
+   +map_workshop 3849621772 frametrace_mirage`.
 2. The map loads and starts itself. At `FRAMETRACE map=frametrace_mirage version=1 event=ready`
    (the camera takes over, 14 s before anything is measured) Frametrace starts PresentMon.
 3. `event=start`, each `section=<n> ... event=start` / `event=end`, then `event=end`: each line
@@ -73,17 +73,21 @@ A run fails, and is thrown away, if the map doesn't reach "ready" within 5 min, 
 more than 2 min late, or CS2 closes during the run. Two failed runs in a row stop the queue; so
 does a CS2 that won't close.
 
-## First runs: what to check
+## First runs (dev PC, 2026-12-02)
 
-- [ ] `+map_workshop <id>` from the launch line loads the map without any menu. If not, try
-      `--map-name frametrace_mirage`.
-- [ ] CS2 writes `console.log` with `-condebug`, and the markers come through (the run doesn't
-      fail with "No ready marker").
-- [ ] Marker timing: the per-section lengths in the summary match the map (25, 25, 20 and
-      20.5 s) and differ between runs by a few hundredths of a second at most.
-- [ ] `taskkill` without `/F` closes CS2 (no "didn't close").
-- [ ] Every run is a first pass after launch: 5 back-to-back runs stay inside the noise bands
-      (average 1%, 1% low 3%). If the first run of a session is slower, add a warm-up run.
+5 runs, 7800X3D and RTX 4070 Ti SUPER, Melvin's own CS2 settings.
+
+- [x] The launch line loads the map without any menu, with the map's name after the ID
+      (`+map_workshop 3849621772 frametrace_mirage`). With the ID alone, CS2 starts loading
+      and goes back to the main menu.
+- [x] CS2 writes `console.log` with `-condebug`, and every marker came through.
+- [x] Marker timing: the sections measured 24.98, 24.97, 20.01 and 20.52 s (the map's 25, 25,
+      20 and 20.5 s), and the runs differed by 0.024-0.088 s.
+- [x] `taskkill` without `/F` closes CS2: 5 of 5 runs saved.
+- [ ] Repeatability: runs 1, 2, 3 and 5 were 611.0-618.4 FPS average (1.2% apart) and
+      190.4-194.7 FPS 1% low (2.2%). Run 4 was 635.6 and 197.8, about 3% faster in every
+      section, so all five spread 4.0% and 3.8%. Open: why run 4 was faster.
+- [ ] The runs show in the Frametrace window as one bundle, tagged `Frametrace Mirage v1`.
 - [ ] The runs show in the Frametrace window as one bundle, tagged `Frametrace Mirage v1`.
 
 ## Next
