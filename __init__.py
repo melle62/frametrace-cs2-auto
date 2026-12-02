@@ -33,6 +33,11 @@ def run(host, argv: list[str]) -> int:
     ap.add_argument("--label", help="a name for the bundle of runs in the captures list")
     ap.add_argument("--no-bundle", action="store_true", help="leave the runs as separate rows")
     ap.add_argument(
+        "--runs-per-launch",
+        type=int,
+        help="launch CS2 again after this many runs (default: all runs in one launch)",
+    )
+    ap.add_argument(
         "--cooldown", type=float, default=15, help="seconds between two launches of CS2 (15)"
     )
     try:
@@ -46,6 +51,9 @@ def run(host, argv: list[str]) -> int:
     if args.runs < 1:
         host.say("--runs must be 1 or more.")
         return 2
+    if args.runs_per_launch is not None and args.runs_per_launch < 1:
+        host.say("--runs-per-launch must be 1 or more.")
+        return 2
     plan = runner.Plan(
         workshop_id=str(workshop_id),
         runs=args.runs,
@@ -53,6 +61,7 @@ def run(host, argv: list[str]) -> int:
         label=args.label,
         bundle=not args.no_bundle,
         cooldown_s=args.cooldown,
+        per_launch=args.runs_per_launch,
     )
     try:
         done = runner.run_all(host, plan)

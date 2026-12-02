@@ -50,6 +50,7 @@ python -m frametrace ext run cs2-auto --help
 | `--map-name NAME` | the map's name after the Workshop ID (`frametrace_mirage`; CS2 goes back to the menu without it) |
 | `--label TEXT` | a name for the bundle in the captures list |
 | `--no-bundle` | leave the runs as separate rows |
+| `--runs-per-launch N` | close and launch CS2 again after N runs (default: all runs in one launch). With 1, every run is a fresh launch and still has its VProf report |
 | `--cooldown S` | seconds between two launches of CS2 (15) |
 
 CS2 must be closed when you start. Ctrl+C stops: the run in progress is thrown away and CS2 is
@@ -123,8 +124,14 @@ front needs `Host.foreground()`; without it, it runs without that check.
 - [x] CS2's VProf report: printed on `disconnect` and on a map reload, never when CS2 quits
       (so version 1's runs have none). `vprof_reset` after the map has loaded limits it, but a
       Workshop map may not run it. The map's script can reload the map (tested in tools mode).
-- [ ] Version 2: all runs in one launch, each with its VProf report, and the first run after
-      the launch against the later ones.
+- [x] Version 2: all runs in one launch, each with its VProf report. CS2's average and
+      PresentMon's over the same seconds agree within 0.1% in 15 runs; CS2's P1 jumps around
+      (196-223) where PresentMon's stays within 199-208, so the 1% low stays PresentMon's.
+- [ ] Repeatability in one launch: three sessions of 5 spread 2.2%, 1.5% and 1.4%. The runs get
+      slower through a launch: the first is 0.9-1.8% faster than the later ones, and the CPU's
+      time per frame grows (1.232 to 1.260 ms) while the GPU's stays at 1.05 ms. The CPU clock
+      stays at about 4,760 MHz the whole time (logged once a second), so it isn't heat: CS2
+      itself gets slower over map reloads. Next: 5 runs with `--runs-per-launch 1` to compare.
 - [x] A run with CS2 behind another window is caught. In the third session run 1 had CS2 in the
       background and saved 40.6 FPS next to 613.6-634.0; the runner now throws such a run away
       and runs it again.

@@ -79,6 +79,7 @@ class Plan:
     next_timeout_s: float = 90  # "end" to the next run's "ready" when the map reloads (~10 s)
     close_timeout_s: float = 90
     cooldown_s: float = 15  # between two launches
+    per_launch: int | None = None  # runs per CS2 launch with a map that repeats (None: all)
     label: str | None = None
     bundle: bool = True
     max_failures: int = 2  # failed runs in a row before the queue stops
@@ -321,7 +322,6 @@ def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], 
                     "Update the Workshop item (version 1 or later)."
                 )
             version = ready.version or 0
-            started = watch.vprof_started
             begin()  # no profiler line before "ready": record from here
             front = in_front(host)
             if front:
@@ -338,13 +338,16 @@ def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], 
             if not more:
                 watch.on_vprof_start = None  # the map may load again: no recording for it
             report = watch.report(plan.report_timeout_s) if version >= REPEATS else None
+            started = (
+                watch.vprof_started
+            )  # this map's profiler start (also when it came after "ready")
             try:
                 cap.stop()
             except ExtensionError as e:
                 raise RunFailed(f"The recording didn't stop: {e}") from e
             n = n0 + recorded
             out.append(Recorded(n, cap, Window(start.t, end.t, sections), version, loop, report,
-                                started if started is not None and started < ready.t else None))  # fmt: skip
+                                started))  # fmt: skip
             cap = None
             watch.vprof_started = None
             recorded += 1
@@ -404,7 +407,10 @@ def run_all(host, plan: Plan) -> list[Done]:
             host.say(f"Run {n} of {plan.runs}{again}: starting CS2.")
             before = len(recorded)
             try:
-                session(host, plan, log_path, plan.runs - n + 1, recorded, n)
+                wanted = plan.runs - n + 1
+                if plan.per_launch:
+                    wanted = min(wanted, plan.per_launch)
+                session(host, plan, log_path, wanted, recorded, n)
             except RunFailed as e:
                 if len(recorded) > before:
                     failures = 0  # the runs before it went well
