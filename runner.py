@@ -369,14 +369,44 @@ def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], 
             )
 
 
-def run_all(host, plan: Plan) -> list[Done]:
+def ready(host) -> Path:
+    """CS2 is closed and PresentMon may record, before anything starts. Returns console.log."""
     if host.running(EXE):
         raise RunFailed("Close CS2 first: every run starts it fresh.")
     log_path = cs2_log(host)
     try:
-        host.presentmon_exe()  # PresentMon is there and may record, before CS2 starts
+        host.presentmon_exe()
     except (ExtensionError, OSError) as e:
         raise RunFailed(str(e)) from e
+    return log_path
+
+
+def tag(r: Recorded) -> str:
+    return f"Frametrace Mirage v{r.version}"
+
+
+def record_one(host, plan: Plan, log_path: Path, n: int) -> Done:
+    """One run in a CS2 launch of its own, analyzed once CS2 has closed (the settings queue's
+    step). Raises RunFailed when it went wrong; nothing of it is kept then."""
+    recorded: list[Recorded] = []
+    try:
+        session(host, plan, log_path, 1, recorded, n)
+    except RunFailed:
+        for r in recorded:  # CS2 wouldn't close after the run: it's thrown away too
+            r.cap.discard()
+        raise
+    r = recorded[0]
+    try:
+        folder, result = r.cap.finish(r.window, game_report=r.game_report())
+    except ExtensionError as e:
+        raise RunFailed(f"The capture failed: {e}") from e
+    host.save_user([folder], benchmark=tag(r))
+    result.setdefault("user", {})["benchmark"] = tag(r)
+    return Done(folder, result, r.version, r.loop)
+
+
+def run_all(host, plan: Plan) -> list[Done]:
+    log_path = ready(host)
     done: list[Done] = []
     failures = 0  # in a row
     retries = plan.retries
@@ -430,9 +460,8 @@ def run_all(host, plan: Plan) -> list[Done]:
                 stop = failed(r.n, f"The capture failed: {e}") or stop
                 continue
             failures = 0
-            tag = f"Frametrace Mirage v{r.version}"
-            host.save_user([folder], benchmark=tag)
-            result.setdefault("user", {})["benchmark"] = tag
+            host.save_user([folder], benchmark=tag(r))
+            result.setdefault("user", {})["benchmark"] = tag(r)
             done.append(Done(folder, result, r.version, r.loop))
             first = " (first run after the launch)" if r.loop == 1 and r.version >= REPEATS else ""
             host.say(f"Run {len(done)}{first}: {line(result)}")

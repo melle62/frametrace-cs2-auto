@@ -7,6 +7,11 @@ numbers of each. The camera cuts between sections and the title flyover aren't m
 each run it keeps CS2's own performance report (VProf) next to PresentMon over the same seconds.
 The runs land in the captures list as one bundle.
 
+Tick settings in its panel and it becomes a **settings queue** instead: each ticked CS2 setting
+moved one step from your own value, every run of it right after a run on your own settings
+(A B A B …), each run a CS2 launch of its own. Your runs become the baseline, each setting's
+runs a bundle bound to it, and the queue prints what each setting costs against yours.
+
 Version 2 of the map repeats itself, so CS2 launches once for all the runs: about 2 min a run
 after the first load. With version 1 CS2 launches fresh for each run (about 2.5 min a run).
 Start it and walk away.
@@ -16,9 +21,13 @@ Start it and walk away.
 Launches CS2 through Steam with two launch options for that start only (`-condebug`, which
 makes CS2 write `game\csgo\console.log`, and `+map_workshop <id> frametrace_mirage`), reads `console.log`,
 checks which program's window is in front while it measures, and closes the game window when a
-run ends. It changes no settings files and never touches the game
-process: no injection, no overlay, no memory reads, no key presses. Frametrace measures with
-PresentMon (Windows' event tracing), which works with VAC running.
+run ends. With settings ticked it also backs up `cs2_video.txt` (Steam
+`userdata\<account>\730\local\cfg\`), changes one setting in it while CS2 is closed, and puts it
+back exactly as it was: before each run on your settings, at the end, and, if the queue never
+ended (a crash, a power cut), before Frametrace's next run. Without ticks it changes no settings
+files. It never touches the game process: no injection, no overlay, no memory reads, no key
+presses. Frametrace measures with PresentMon (Windows' event tracing), which works with VAC
+running.
 
 The map itself hides the HUD while it measures (`cl_drawhud 0`, on again for the title card and
 after the run) and turns on `sv_cheats` on its own local server; it changes nothing
@@ -41,25 +50,29 @@ python -m frametrace ext install frametrace-cs2-auto
 In the Frametrace window (with frametrace PR #54): click **Counter-Strike 2** in the captures
 list. Auto CS2 Benchmark's panel is at the top of its page: **Runs**, **CS2 launches** (*One per
 run*, the default since the 2026-12-02 sessions, or *One for all*), a **Name** for the bundle,
-and **Start**. Its lines show under it while it runs; **Stop** closes CS2 and throws the run in
-progress away. The finished runs appear in the captures list as one bundle.
+and **Start**. Under them, **Settings to test**: one checkbox per setting (frametrace PR #56
+draws them as a grid; an older window puts them all in the options row). Its lines show under
+it while it runs; **Stop** closes CS2, throws the run in progress away and puts
+`cs2_video.txt` back. The finished runs appear in the captures list as they're saved.
 
 From the command line:
 
 ```powershell
 python -m frametrace ext run cs2-auto --runs 5
+python -m frametrace ext run cs2-auto --runs 3 --aa --shadows --particles
 python -m frametrace ext run cs2-auto --help
 ```
 
 | Option | |
 |---|---|
-| `--runs N` | how many runs (5) |
+| `--runs N` | how many runs (5); with settings ticked, how many runs of each setting |
 | `--workshop-id ID` | run another Workshop item, a test upload say (default 3849621772, for that run only) |
 | `--map-name NAME` | the map's name after the Workshop ID (`frametrace_mirage`; CS2 goes back to the menu without it) |
 | `--label TEXT` | a name for the bundle in the captures list |
 | `--no-bundle` | leave the runs as separate rows |
 | `--runs-per-launch N` | close and launch CS2 again after N runs (default: all runs in one launch). With 1, every run is a fresh launch and still has its VProf report |
 | `--cooldown S` | seconds between two launches of CS2 (15) |
+| `--aa` `--shadows` `--textures` `--filtering` `--shaders` `--particles` `--ao` `--hdr` `--parallax` `--fsr` `--reflex` | the settings queue: test these settings (below) |
 
 CS2 must be closed when you start. Ctrl+C stops: the run in progress is thrown away and CS2 is
 closed. Each run is tagged with the benchmark `Frametrace Mirage v<map version>`, so the
@@ -149,11 +162,71 @@ front needs `Host.foreground()`; without it, it runs without that check.
       fast run kept the GPU about 63% busy against 72% and drew 4-5 W less: less work per frame,
       not a faster GPU. Next: the present mode per section.
 
-## Next
+## The settings queue
 
-Settings A/B: a baseline bundle, then one bundle per changed setting (written to
-`cs2_video.txt` while CS2 is closed, backed up and put back by Frametrace), interleaved
-A/B/A/B, labelled with their change. The list of settings comes from the frametrace-cs2 skill.
+Tick one or more settings and Start. With 2 settings and Runs at 3:
+
+    A B1 A B2 | A B1 A B2 | A B1 A B2 | A        13 runs, one CS2 launch each
+
+A is your own `cs2_video.txt`, exactly as it was. B is that file with one setting moved one
+step. Baseline and setting alternate run by run because the dev PC's level drifts about 1% in
+12 minutes (2026-12-02): a drift then hits both sides, and each B run is measured against the
+two A runs beside it, which cancels a steady drift. Rounds mean a queue stopped early still has
+every ticked setting measured. Expect about 2.5 minutes a run.
+
+**Which step.** One step cheaper than your value; if yours is already the cheapest the queue
+allows, one step up. One config key changes per test, so every pair counts as a one-change
+comparison in the shared data. Values are from the frametrace-cs2 skill's settings map:
+
+| Checkbox | Menu name | `cs2_video.txt` key | Values, cheapest first |
+|---|---|---|---|
+| Anti-aliasing | Multisampling Anti-Aliasing Mode | `msaa_samples` | 0 None, 2 2X, 4 4X, 8 8X; from CMAA2 (`r_csgo_cmaa_enable` 1) the step is CMAA2 → None |
+| Shadow quality | Global Shadow Quality | `videocfg_shadow_quality` | 1 Medium, 2 High, 3 Very High (never Low) |
+| Texture detail | Model / Texture Detail | `videocfg_texture_detail` | 0 Low, 1 Medium, 2 High |
+| Texture filtering | Texture Filtering Mode | `r_texturefilteringquality` | 0 Bilinear, 1 Trilinear, 2-5 Anisotropic 2X-16X |
+| Shader detail | Shader Detail | `shaderquality` | 0 Low, 1 High |
+| Particle detail | Particle Detail | `videocfg_particle_detail` | 0 Low, 1 Medium, 2 High, 3 Very High |
+| Ambient occlusion | Ambient Occlusion | `videocfg_ao_detail` | 0 Disabled, 2 Medium, 3 High |
+| HDR | High Dynamic Range | `videocfg_hdr_detail` | 3 Performance, -1 Quality |
+| Parallax occlusion | Parallax Occlusion Mapping | `videocfg_parallax_detail` | 0 Disabled, 1 Enabled |
+| FSR | FidelityFX Super Resolution | `videocfg_fsr_detail` | 4 Performance … 1 Ultra Quality, 0 Disabled |
+| NVIDIA Reflex | NVIDIA Reflex Low Latency | `r_low_latency` | 0 Disabled, 1 Enabled, 2 Enabled + Boost |
+
+Never tested, by Melvin's rules: Dynamic Shadows (its only other value is Sun Only), Global
+Shadow Quality Low (from Low the setting is left out), Boost Player Contrast. A setting missing
+from your file, or at a value not on its list, is left out with a line saying so.
+
+**Each run.** CS2 must be closed. The queue puts the file back as it was, writes the one change
+for a B run and reads it back, then records the run as `--runs-per-launch 1` does. After CS2
+closes, Frametrace reads the settings into the run's `result.json` from the same file: if a
+tested key isn't at the value the run was meant to have (Steam Cloud putting an older file back
+at launch, or CS2 rewriting a value), the run is labelled `Not counted: …` and the queue stops.
+A failed run is run again with the same file; two in a row stop the queue.
+
+**In the captures list.** Your runs are one bundle labelled *Your settings* (or the Name you
+gave) and made the baseline; each setting's runs are a bundle labelled with its change
+(*Global Shadow Quality High → Medium*), bound to the baseline. The baseline's page ranks them
+for your goal, and Compare and the frametrace-cs2 skill read them like hand-made runs. All runs
+are tagged `Frametrace Mirage v2`.
+
+**At the end** (also after Stop) the file is put back, and each setting gets one line against
+the A runs beside its runs: the mean change in average FPS, 1% low and PC latency, the range
+over its runs, and *within noise* (under Compare's bands: 1% average, 3% lows and latency) or
+*runs disagree*:
+
+    Against your settings, beside each run (noise: average 1%, lows and latency 3%):
+    Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA, 3 runs: average +4.9% (+4.6 to +5.3), 1% low +1.2% (-0.4 to +2.0) within noise, PC latency -4.1% (-4.5 to -3.8)
+
+### Settings queue: first runs (dev PC)
+
+- [ ] The panel with frametrace PR #56: the checkbox grid at 100%, 125% and 150%.
+- [ ] Steam Cloud doesn't put an older `cs2_video.txt` back between launches (no run labelled
+      *Not counted*).
+- [ ] CS2 reads the edited file at launch: a B run's GPU busy moves the way the change should
+      (MSAA 4X → 2X: lower).
+- [ ] `r_low_latency` is in `cs2_video.txt` (Reflex is otherwise left out), and Ambient
+      Occlusion Medium is `2` in CS2's menu.
+- [ ] Stop mid-queue: CS2 closes, the file is back, the lines so far are printed.
 
 ## Develop
 
