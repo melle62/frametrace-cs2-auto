@@ -43,7 +43,7 @@ class Stuck(RunFailed):
 class Plan:
     workshop_id: str
     runs: int = 5
-    map_name: str | None = None  # some Workshop items need the map's name after the ID
+    map_name: str | None = markers.MAP  # CS2 goes back to the menu without it (2026-12-02)
     load_timeout_s: float = 300  # launch to "ready": loading, a Workshop download, shaders
     start_timeout_s: float = 60  # "ready" to "start" (14 s on version 1)
     marker_timeout_s: float = 120  # longest gap between two markers once the run started

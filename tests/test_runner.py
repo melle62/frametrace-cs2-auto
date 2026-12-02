@@ -145,7 +145,7 @@ def test_three_runs_are_recorded_and_bundled(tmp_path):
     host = FakeHost(tmp_path, [script()] * 3)
     done = runner.run_all(host, plan(runs=3, label="Repeat"))
     assert len(done) == 3
-    assert host.launches == [["-condebug", "+map_workshop", "3600000000"]] * 3
+    assert host.launches == [["-condebug", "+map_workshop", "3600000000", "frametrace_mirage"]] * 3
     assert [c.benchmark for c in host.captures] == ["Frametrace Mirage v1"] * 3
     for cap, window in host.finished:
         assert cap.started and not cap.discarded
@@ -218,7 +218,15 @@ def test_the_published_map_runs_unless_told_otherwise(tmp_path, monkeypatch):
     ext.run(host, [])
     ext.run(host, ["--workshop-id", "3600000000", "--runs", "2", "--map-name", "frametrace_mirage"])
     ext.run(host, [])  # a test upload isn't remembered
-    assert [p.workshop_id for p in seen] == ["3849621772", "3600000000", "3849621772"]
+    ext.run(host, ["--map-name", ""])  # the ID alone
+    assert [p.workshop_id for p in seen] == ["3849621772", "3600000000", "3849621772", "3849621772"]
+    assert seen[0].launch_args() == [
+        "-condebug",
+        "+map_workshop",
+        "3849621772",
+        "frametrace_mirage",
+    ]
+    assert seen[3].launch_args() == ["-condebug", "+map_workshop", "3849621772"]
     assert ext.run(host, ["--workshop-id", "abc"]) == 2
     assert host.said[-1] == "A Workshop ID is a number, like 3849621772."
     assert seen[1].launch_args() == [

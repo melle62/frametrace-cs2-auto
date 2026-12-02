@@ -24,7 +24,11 @@ def run(host, argv: list[str]) -> int:
         "--workshop-id",
         help=f"run another Workshop item, a test upload say (default {markers.WORKSHOP_ID})",
     )
-    ap.add_argument("--map-name", help="add the map's name after the ID, if CS2 needs it")
+    ap.add_argument(
+        "--map-name",
+        default=markers.MAP,
+        help=f"the map's name after the Workshop ID ({markers.MAP}; an empty string leaves it out)",
+    )
     ap.add_argument("--label", help="a name for the bundle of runs in the captures list")
     ap.add_argument("--no-bundle", action="store_true", help="leave the runs as separate rows")
     ap.add_argument("--cooldown", type=float, default=15, help="seconds between runs (15)")
@@ -42,7 +46,7 @@ def run(host, argv: list[str]) -> int:
     plan = runner.Plan(
         workshop_id=str(workshop_id),
         runs=args.runs,
-        map_name=args.map_name,
+        map_name=args.map_name or None,
         label=args.label,
         bundle=not args.no_bundle,
         cooldown_s=args.cooldown,
