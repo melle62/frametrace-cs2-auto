@@ -38,6 +38,14 @@ python -m frametrace ext install frametrace-cs2-auto
 
 ## Run
 
+In the Frametrace window (with frametrace PR #54): click **Counter-Strike 2** in the captures
+list. Auto CS2 Benchmark's panel is at the top of its page: **Runs**, **CS2 launches** (*One per
+run*, the default since the 2026-12-02 sessions, or *One for all*), a **Name** for the bundle,
+and **Start**. Its lines show under it while it runs; **Stop** closes CS2 and throws the run in
+progress away. The finished runs appear in the captures list as one bundle.
+
+From the command line:
+
 ```powershell
 python -m frametrace ext run cs2-auto --runs 5
 python -m frametrace ext run cs2-auto --help
