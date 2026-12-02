@@ -1,12 +1,15 @@
 # Auto CS2 Benchmark
 
 A [Frametrace](https://github.com/melle62/frametrace) extension. It runs the Frametrace CS2
-benchmark map (`frametrace_mirage`, Steam Workshop) as many times as you ask, launching CS2 fresh
-for each run, and Frametrace records every run on its own: the map's four sections (90.5 s),
-joined end to end, with the numbers of each. The camera cuts between sections and the title and
-end cards aren't measured. The runs land in the captures list as one bundle.
+benchmark map (`frametrace_mirage`, Steam Workshop) as many times as you ask, and Frametrace
+records every run on its own: the map's four sections (90.5 s), joined end to end, with the
+numbers of each. The camera cuts between sections and the title flyover aren't measured. With
+each run it keeps CS2's own performance report (VProf) next to PresentMon over the same seconds.
+The runs land in the captures list as one bundle.
 
-Start it and walk away: one run takes about 2.5 min with loading.
+Version 2 of the map repeats itself, so CS2 launches once for all the runs: about 2 min a run
+after the first load. With version 1 CS2 launches fresh for each run (about 2.5 min a run).
+Start it and walk away.
 
 ## What it touches
 
@@ -17,8 +20,8 @@ run ends. It changes no settings files and never touches the game
 process: no injection, no overlay, no memory reads, no key presses. Frametrace measures with
 PresentMon (Windows' event tracing), which works with VAC running.
 
-The map itself hides the HUD while it measures (`cl_drawhud 0`, on again for the title and end
-cards and after the run) and turns on `sv_cheats` on its own local server; it changes nothing
+The map itself hides the HUD while it measures (`cl_drawhud 0`, on again for the title card and
+after the run) and turns on `sv_cheats` on its own local server; it changes nothing
 else.
 
 ## Install
@@ -47,7 +50,7 @@ python -m frametrace ext run cs2-auto --help
 | `--map-name NAME` | the map's name after the Workshop ID (`frametrace_mirage`; CS2 goes back to the menu without it) |
 | `--label TEXT` | a name for the bundle in the captures list |
 | `--no-bundle` | leave the runs as separate rows |
-| `--cooldown S` | seconds between runs (15) |
+| `--cooldown S` | seconds between two launches of CS2 (15) |
 
 CS2 must be closed when you start. Ctrl+C stops: the run in progress is thrown away and CS2 is
 closed. Each run is tagged with the benchmark `Frametrace Mirage v<map version>`, so the
@@ -60,15 +63,34 @@ are 1% for the average and 3% for 1% lows, so a map that repeats well stays insi
 
 ## How a run works
 
-1. Follow `console.log` from its current end, then `steam -applaunch 730 -condebug
-   +map_workshop 3849621772 frametrace_mirage`.
-2. The map loads and starts itself. At `FRAMETRACE map=frametrace_mirage version=1 event=ready`
-   (the camera takes over, 14 s before anything is measured) Frametrace starts PresentMon.
+1. Follow `console.log` from its current end (on a thread of its own, so every line is stamped
+   when CS2 writes it), then `steam -applaunch 730 -condebug +map_workshop 3849621772
+   frametrace_mirage`.
+2. The map loads and CS2 starts its profiler (`[VProf] VProfLite started.`): Frametrace starts
+   PresentMon. Then the map starts itself; `FRAMETRACE map=frametrace_mirage version=2
+   event=ready` is the camera taking over, 14 s before anything is measured.
 3. `event=start`, each `section=<n> ... event=start` / `event=end`, then `event=end`: each line
    is stamped on the counter PresentMon stamps frames with, so the cut is exact.
-4. Frametrace keeps the frames inside the sections (the 1.5 s after each camera cut, which the
-   map leaves unmeasured, stays out), analyzes them and each section, and saves the run.
-5. CS2 is closed with a normal window close (`taskkill` without `/F`), then a cool-down.
+4. Version 2 loads itself again at `event=end`. As the map unloads CS2 prints its VProf report
+   (frames, `FPS: Avg=…, P1=…` and the time per frame of each part of the engine). Frametrace
+   stops the recording, which is quick, and starts the next one before the map has loaded
+   again; the next run starts by itself.
+5. After the last run CS2 is closed with a normal window close (`taskkill` without `/F`). Only
+   then are the recordings analyzed, so no analysis takes CPU time from a run: Frametrace keeps
+   the frames inside the sections (the 1.5 s after each camera cut, which the map leaves
+   unmeasured, stays out), works out each section, and saves CS2's report with the run
+   (`result.json` `game_report`) next to PresentMon's numbers over the same seconds.
+
+Version 1 of the map doesn't reload, so with it each run is a launch of its own, without a VProf
+report (CS2 prints none when it quits), and a 15 s cool-down between launches.
+
+**CS2's report covers the whole map**: from loading to the end marker, so the title flyover and
+the camera cuts are in it. A Workshop map may not run `vprof_reset` (CS2 answers `DISALLOWED
+WORKSHOP COMMANDS`), so it can't be limited to the sections. That's why Frametrace compares it
+with PresentMon over exactly the seconds it covers, from `VProfLite started.` to the report. P1
+in the report is 1000 / P99 frame time, the same as Frametrace's 1% low. In the console each run
+says `CS2's own count`, and the result lines add `VProf … PresentMon … over the same … s`; the
+first run after a launch is marked, and the summary compares it with the later runs.
 
 Leave CS2 in front while it measures: in the background CS2 slows itself down (to about 40 FPS),
 so the run would measure that. At "ready" it tells you when another window is in front, and you
@@ -78,8 +100,10 @@ A run fails, and is thrown away, if the map doesn't reach "ready" within 5 min, 
 more than 2 min late, CS2 closes during the run, or CS2 isn't the window in front at any check
 once the measuring starts (every 2 s). A failed run is run again, so the bundle still has the
 runs you asked for, up to 2 times in all. Two failed runs in a row stop the queue; so does a CS2
-that won't close, or a map build older than version 1. Checking the window in front needs
-Frametrace with `Host.foreground()`; an older one runs without that check.
+that won't close, or a map build older than version 1. With version 2, the runs recorded before
+a failure are kept and CS2 is launched again for the rest. Needs Frametrace with
+`Capture.stop()` (melle62/frametrace#52); an older one is told to update. Checking the window in
+front needs `Host.foreground()`; without it, it runs without that check.
 
 ## First runs (dev PC, 2026-12-02)
 
@@ -96,6 +120,11 @@ Frametrace with `Host.foreground()`; an older one runs without that check.
       190.4-194.7 FPS 1% low (2.2%). Run 4 was 635.6 and 197.8, about 3% faster in every
       section, so all five spread 4.0% and 3.8%. Open: why run 4 was faster.
 - [ ] The runs show in the Frametrace window as one bundle, tagged `Frametrace Mirage v1`.
+- [x] CS2's VProf report: printed on `disconnect` and on a map reload, never when CS2 quits
+      (so version 1's runs have none). `vprof_reset` after the map has loaded limits it, but a
+      Workshop map may not run it. The map's script can reload the map (tested in tools mode).
+- [ ] Version 2: all runs in one launch, each with its VProf report, and the first run after
+      the launch against the later ones.
 - [x] A run with CS2 behind another window is caught. In the third session run 1 had CS2 in the
       background and saved 40.6 FPS next to 613.6-634.0; the runner now throws such a run away
       and runs it again.
