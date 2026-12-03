@@ -12,8 +12,12 @@ one-change pair. Settings change only while CS2 is closed, so a launch runs one 
                                                 (Restart CS2) or one launch, the map loading
                                                 itself again between them (Reload map)
 
-Runs in one launch save the launch (about 35 s) but share it: the noise between launches is the
-larger part (dev PC, 2026-12-03). A warm-up run after each launch is run and not recorded.
+Runs in one launch save the launch (about 37 s each) but aren't alike: on the dev PC
+(2026-12-03, 11 launches of 3 runs) the first run after a launch was 0.9% faster than its
+launch's mean, the second 0.25% and the third 0.65% slower, in every launch (CPU time: sections
+1, 2 and 4). So each run is compared with baseline runs at the same place in their launch
+(settingsqueue.reference), which needs the blocks the same size. A warm-up run after each launch
+is run and not recorded; it takes out the first, fastest run, not the slide after it.
 
 Melvin's rules (AGENTS.md) hold here as in video.py: Global Shadow Quality has no Low and
 Dynamic Shadows isn't offered, so neither a baseline nor a test can pick them.
@@ -28,12 +32,12 @@ from . import video
 ORDERS = ("rounds", "blocks")
 REPEATS = ("restart", "reload")
 A_LABEL = "Your settings"  # the baseline bundle's label unless the run is given a name
-# how long things take (dev PC, 2026-12-03, map version 3): Steam's launch to the map's ready
-# marker ~25 s, closing CS2 and analysing ~7 s, the cooldown 3 s; a run is 4.5 s from ready to
-# start and ~95 s of sections and cuts; the map loading itself again ~10 s
-LAUNCH_S = 35
-RUN_S = 100
-RELOAD_S = 10
+# how long things take, measured on the dev PC (2026-12-03, map version 3, 11 launches of 3
+# runs): a run with its load or reload and its analysis 106 s apart, and 37 s more for each
+# launch (closing CS2, the cooldown, Steam's launch to the map loading)
+LAUNCH_S = 37
+RUN_S = 106
+CAPTURE_MB = 18  # a run's folder: PresentMon's CSV at ~640 FPS is ~17.4 MB
 ORDER_CHARS = 160  # the order line is cut here
 
 
@@ -94,17 +98,20 @@ class Plan:
 
     @property
     def seconds(self) -> float:
-        total = 0.0
-        for launch in self.launches:
-            n = launch.runs + (1 if launch.warmup else 0)
-            total += LAUNCH_S + n * RUN_S + (n - 1) * RELOAD_S
-        return total
+        return sum(
+            LAUNCH_S + (launch.runs + (1 if launch.warmup else 0)) * RUN_S
+            for launch in self.launches
+        )
 
     def summary(self) -> str:
         n, k = self.runs, len(self.launches)
         warm = ", each launch after a warm-up run" if self.options.warmup else ""
         return (f"{n} run{'s' if n != 1 else ''} in {k} CS2 launch{'es' if k != 1 else ''}"
-                f"{warm}, about {max(1, round(self.seconds / 60))} min")  # fmt: skip
+                f"{warm}, {_duration(self.seconds)}")  # fmt: skip
+
+    def disk(self) -> str:
+        gb = self.runs * CAPTURE_MB / 1000
+        return f"about {gb:.1f} GB of captures" if gb >= 0.1 else ""
 
     def order_line(self) -> str:
         """The setups in run order: "A B1 B2 | A B2 B1 | A" (a launch each), "A×3" for runs in
@@ -126,13 +133,22 @@ class Plan:
         out += [f"{t.short}: {t.label}" for t in self.tests]
         if self.tests:
             out.append(f"Order: {self.order_line()}")
-        out.append(self.summary() + ".")
+        disk = self.disk()
+        out.append(self.summary() + (f" ({disk})" if self.runs >= 50 else "") + ".")
         if self.tests and self.options.order == "rounds" and self.options.repeats == "reload":
             out.append("Rounds change the setup every run, so every run is a launch of its "
                        "own: Reload map applies to Blocks.")  # fmt: skip
         if not self.runnable:
             out = ["Nothing to run as planned: every value is left out (below)."]
         return out + self.notes
+
+
+def _duration(seconds: float) -> str:
+    """About how long: minutes up to an hour and a half, then hours and minutes."""
+    minutes = max(1, round(seconds / 60))
+    if minutes < 90:
+        return f"about {minutes} min"
+    return f"about {minutes // 60} h {minutes % 60:02d} min"
 
 
 def _setting(arg: str) -> video.Setting | None:

@@ -60,6 +60,7 @@ class QueueCapture(FakeCapture):
         result = {  # where Frametrace saves them (report.build_result, analyze.Analysis)
             "analysis": {"stats": {"avg_fps": fps, "p1_fps": 200.0, "p01_fps": 150.0},
                          "display": {"pc_latency_ms": latency}},
+            "game": {"build": h.build},
             "game_settings": {"reader": "Source 2 video config",
                               "source": str(h.read_file).replace(str(h.steam), "Steam"),
                               "settings": [[k, v] for k, v in settings_of(
@@ -85,6 +86,9 @@ class QueueHost(FakeHost):
         self.ran_with: list[dict[str, str]] = []  # cs2_video.txt as each launch read it
         self.cloud = False  # Steam Cloud puts the original file back at each launch
         self.stop_after = None  # the user presses Stop after this many launches
+        self.build = "27045800"  # CS2's build the runs record
+        self.captures_root = self.root
+        self.marks: list[int] = []  # runs finished before each launch
 
     def steam_root(self):
         return self.steam
@@ -99,6 +103,7 @@ class QueueHost(FakeHost):
         self.real.edit_keyvalues(path, changes)
 
     def steam_launch(self, appid, args):
+        self.marks.append(len(self.finished))
         if self.cloud:
             self.video.write_bytes(VIDEO.encode())
         self.ran_with.append(settings_of(self.video.read_text(encoding="utf-8")))
@@ -210,7 +215,7 @@ def test_the_queue_shares_baseline_runs_binds_them_and_puts_the_file_back(tmp_pa
 
     said = host.said
     assert said[:5] == [
-        "Capture plan: 7 runs in 7 CS2 launches, about 16 min.",  # 13 runs of 9 before
+        "Capture plan: 7 runs in 7 CS2 launches, about 17 min.",
         "  A: Your settings",
         "  B1: Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA",
         "  B2: Global Shadow Quality High → Medium",
@@ -265,8 +270,11 @@ def test_stop_mid_queue_puts_the_file_back_and_says_what_it_has(tmp_path):
         settingsqueue.run_queue(host, plan(per_launch=1), [BY_ARG["--aa"]], 4)
     assert host.video.read_bytes() == VIDEO.encode()
     assert "cs2_video.txt is back as it was." in host.said
-    assert host.said[-1].startswith("Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA, 1 run: "
+    assert host.said[-2].startswith("Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA, 1 run: "
                                     "average +5.0%, 1% low")  # fmt: skip
+    assert host.said[-1].startswith("The plan's record: ")  # what was run, even when stopped
+    record = Path(host.said[-1].split(": ", 1)[1]).read_text(encoding="utf-8")
+    assert "**3 of 9 runs saved; cs2_video.txt is back as it was.**" in record
 
 
 def test_cs2_not_keeping_the_value_stops_the_queue(tmp_path):
@@ -420,3 +428,102 @@ def test_a_launch_that_fails_mid_block_keeps_its_runs_and_runs_the_rest_again(tm
     assert any(s.startswith("Run 2 failed: No next marker") for s in host.said)
     assert "Run 2 of 2 again: the baseline." in host.said
     assert all(r["msaa_samples"] == "2" for r in host.ran_with)
+
+
+class PlaceCapture(QueueCapture):
+    """A run's average also depends on its place in its launch, as on the dev PC (2026-12-03,
+    11 launches of 3): +0.9%, -0.25%, -0.65% against the launch's mean."""
+
+    def finish(self, window, game_report=None):
+        h = self.host
+        place = len(h.finished) - h.marks[-1]
+        folder, result = super().finish(window, game_report)
+        result["analysis"]["stats"]["avg_fps"] *= (1.009, 0.9975, 0.9935)[place]
+        return folder, result
+
+
+def test_runs_compare_with_baseline_runs_at_the_same_place_in_their_launch(tmp_path):
+    from frametrace_ext_cs2_auto import planner
+    from test_runner import script_v2
+
+    host = QueueHost(tmp_path, [script_v2(loops=3)] * 3)
+    host.capture = lambda process, benchmark=None: host.captures.append(
+        PlaceCapture(host, process, benchmark)) or host.captures[-1]  # fmt: skip
+    opts = planner.Options(runs=3, order="blocks", repeats="reload", tests={"--shadows": ["1"]})
+    out = settingsqueue.run_plan(host, plan(), opts)
+    assert len(out.saved) == 9 and [s.done.loop for s in out.saved] == [1, 2, 3] * 3
+    line = next(s for s in host.said if s.startswith("Global Shadow Quality High → Medium"))
+    assert "average +2.0% (+2.0 to +2.0)" in line  # each run against its own place: exact
+    # against the blocks' means the first run of a launch would read +3.4%, the third +0.6%
+
+
+def test_the_plan_s_record_is_written_beside_the_captures(tmp_path):
+    from frametrace_ext_cs2_auto import planner
+
+    host = QueueHost(tmp_path, [script()] * 3)
+    opts = planner.Options(runs=1, label="Day plan", tests={"--aa": ["2"]})
+    out = settingsqueue.run_plan(host, plan(), opts)
+    assert len(out.saved) == 3
+    records = list((host.root / "plans").glob("*.md"))
+    assert len(records) == 1 and records[0].name.endswith(" Day plan.md")
+    text = records[0].read_text(encoding="utf-8")
+    assert text.startswith("# Capture plan: Day plan")
+    assert "- B1: Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA" in text
+    assert text.count("| 20261202-22") == 3  # a row per run
+    assert "## Against the baseline" in text and "average +5.0%" in text
+    assert "**3 of 3 runs saved; cs2_video.txt is back as it was.**" in text
+    assert "Run 2 of 3: Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA." in text  # the log
+    assert host.said[-1] == f"The plan's record: {records[0]}"
+    assert not list((host.root / "plans").glob("*.tmp"))
+
+
+def test_a_cs2_update_during_the_plan_stops_it(tmp_path):
+    host = QueueHost(tmp_path, [script()] * 3)
+    real = host.steam_launch
+
+    def update_after_two(appid, args):
+        if len(host.ran_with) == 2:
+            host.build = "27100000"  # Steam updated CS2 before the third launch
+        real(appid, args)
+
+    host.steam_launch = update_after_two
+    out = settingsqueue.run_queue(host, plan(), [BY_ARG["--aa"]], 1)
+    assert len(out.saved) == 2 and out.restored
+    assert any("CS2 updated during the plan (build 27045800 → 27100000)" in s for s in host.said)
+    labels = [f["label"] for _, f in host.user if f.get("label", "").startswith("Not counted")]
+    assert labels == ["Not counted: CS2 updated during the plan (build 27045800 → 27100000)"]
+
+
+def test_cs2_that_steam_started_late_is_closed_before_the_launch(tmp_path):
+    host = QueueHost(tmp_path, [script()] * 3)
+    real = host.close
+    closes = []
+
+    def close_then_steam_starts_it(name, timeout):
+        closes.append(name)
+        ok = real(name, timeout)
+        if len(closes) == 1:
+            host.alive = True  # a launch Steam ignored, carried out late
+        return ok
+
+    host.close = close_then_steam_starts_it
+    out = settingsqueue.run_queue(host, plan(), [BY_ARG["--aa"]], 1)
+    assert len(out.saved) == 3
+    assert host.said.count("CS2 is running before the launch: closing it first.") == 1
+
+
+def test_steam_failing_to_start_cs2_is_given_time(tmp_path):
+    from test_runner import DeafSteam
+
+    class Deaf(DeafSteam, QueueHost):
+        pass
+
+    host = Deaf(tmp_path, [script()] * 3, ignored=4)  # two launches fail, twice each
+    slept: list[float] = []
+    host.sleep = lambda s: slept.append(s) or host.check()
+    out = settingsqueue.run_queue(host, plan(), [BY_ARG["--aa"]], 1)
+    assert len(out.saved) == 3 and out.restored
+    assert host.said.count("Waiting 60 s for Steam before trying again.") == 1
+    assert host.said.count("Waiting 180 s for Steam before trying again.") == 1
+    assert 60 in slept and 180 in slept
+    # a third failure in a row would stop it, as two of any other kind do
