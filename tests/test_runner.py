@@ -450,7 +450,10 @@ def test_runs_per_launch_option(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(runner, "run_all", lambda h, p: seen.append(p) or [])
     ext.run(host, ["--runs-per-launch", "1"])
-    assert seen[0].per_launch == 1
+    ext.run(host, ["--runs-per-launch", "2"])  # Reload map, two runs a launch at most
+    ext.run(host, [])  # Restart CS2: a launch per run
+    ext.run(host, ["--repeats", "reload"])  # every run in one launch
+    assert [p.per_launch for p in seen] == [1, 2, 1, None]
     assert ext.run(host, ["--runs-per-launch", "0"]) == 2
 
 
@@ -462,24 +465,27 @@ def test_the_manifest_s_window_options_are_arguments_run_accepts(tmp_path, monke
     from frametrace_ext_cs2_auto import settingsqueue
 
     host = FakeHost(tmp_path, [])
-    seen, queued = [], []
+    seen, planned = [], []
     monkeypatch.setattr(runner, "run_all", lambda h, p: seen.append(p) or [])
-    monkeypatch.setattr(settingsqueue, "run_queue",
-                        lambda h, p, ticked, rounds: queued.append(ticked) or
+    monkeypatch.setattr(settingsqueue, "run_plan",
+                        lambda h, p, opts: planned.append(opts) or
                         settingsqueue.Outcome([], 0, True))  # fmt: skip
     for o in manifest["options"]:
         if o["kind"] == "int":
             argv = [o["arg"], str(o["default"])]
-        elif o["kind"] == "choice":
-            argv = [o["arg"], next(c["value"] for c in o["choices"] if c["value"])]
+        elif o["kind"] in ("choice", "multi"):
+            argv = [o["arg"], [c["value"] for c in o["choices"] if c["value"]][-1]]
         elif o["kind"] == "flag":
             argv = [o["arg"]]
         else:
             argv = [o["arg"], "MSAA 4x"]
-        assert ext.run(host, argv) != 2, o["arg"]  # 2: argparse refused it
-    assert seen[0].runs == 5 and seen[1].per_launch == 1 and seen[2].label == "MSAA 4x"
-    assert [t[0].arg for t in queued] == [o["arg"] for o in manifest["options"]
-                                          if o["kind"] == "flag"]  # fmt: skip
+        assert ext.run(host, argv) != 2, o["arg"]  # 2: argparse or the planner refused it
+    assert seen[0].label == "MSAA 4x" and seen[1].runs == 3
+    assert seen[3].per_launch is None  # Reload map: a block's runs in one launch
+    assert seen[5].warmup
+    table = [o for o in manifest["options"] if o.get("group") == "Settings"]
+    assert len(planned) == len(table)  # each baseline value and each test value plans
+    assert planned[0].base == {"--aa": "8"} and planned[1].tests == {"--aa": ["8"]}
 
 
 class FocusHost(FakeHost):
@@ -555,3 +561,20 @@ def test_steam_ignoring_two_launches_fails_the_run_quickly(tmp_path):
 
 def test_the_cooldown_between_launches_is_three_seconds():
     assert runner.Plan(workshop_id="1").cooldown_s == 3
+
+
+def test_a_warm_up_run_is_run_and_not_recorded(tmp_path):
+    host = FakeHost(tmp_path, [script_v2(loops=3)])
+    done = runner.run_all(host, plan(runs=2, warmup=True))
+    assert len(done) == 2 and len(host.launches) == 1
+    assert len(host.captures) == 2  # none for the warm-up
+    assert "Warm-up run done (not recorded)." in host.said
+    assert [d.loop for d in done] == [2, 3]
+    assert all(c.game_report for c, _ in host.finished)  # each with CS2's report of its own
+
+
+def test_a_map_that_doesn_t_repeat_has_no_warm_up(tmp_path):
+    host = FakeHost(tmp_path, [script()])
+    done = runner.run_all(host, plan(runs=1, warmup=True))
+    assert len(done) == 1
+    assert "Map version 1 doesn't load itself again: no warm-up run." in host.said

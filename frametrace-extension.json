@@ -1,9 +1,9 @@
 {
   "id": "cs2-auto",
   "name": "Auto CS2 Benchmark",
-  "version": "0.4.3",
-  "purpose": "Runs the Frametrace CS2 benchmark map again and again and records every run on its own, with CS2's own VProf report. With settings ticked, it tests each one against your own settings, run by run.",
-  "access": "launches CS2 through Steam with launch options (-condebug +map_workshop), reads CS2's console.log, brings the CS2 window to the front and checks it stays there while it measures, closes the game window; with settings ticked, backs up cs2_video.txt, changes one setting in it while CS2 is closed and puts it back; never touches the game process",
+  "version": "0.5.0",
+  "purpose": "Runs the Frametrace CS2 benchmark map and records every run on its own, with CS2's own VProf report. Its Capture planner tests the settings and values you pick against a baseline, in rounds or blocks, with a CS2 restart or a map reload between runs, and shows the plan and its time before you start.",
+  "access": "launches CS2 through Steam with launch options (-condebug +map_workshop), reads CS2's console.log, brings the CS2 window to the front and checks it stays there while it measures, closes the game window; with settings planned, backs up cs2_video.txt, writes the planned values in it while CS2 is closed and puts it back; never touches the game process",
   "games": [
     "cs2.exe"
   ],
@@ -14,99 +14,680 @@
   "api": 1,
   "options": [
     {
-      "arg": "--runs",
-      "label": "Runs",
-      "kind": "int",
-      "default": 5,
-      "min": 1,
-      "max": 30
-    },
-    {
-      "arg": "--runs-per-launch",
-      "label": "CS2 launches",
-      "kind": "choice",
-      "default": "1",
-      "choices": [
-        {
-          "label": "One per run",
-          "value": "1"
-        },
-        {
-          "label": "One for all",
-          "value": null
-        }
-      ]
-    },
-    {
       "arg": "--label",
       "label": "Name",
       "kind": "text"
     },
     {
-      "arg": "--aa",
-      "label": "Anti-aliasing",
+      "arg": "--runs",
+      "label": "Runs per setup",
+      "kind": "int",
+      "default": 3,
+      "min": 1,
+      "max": 30,
+      "group": "Capture planner"
+    },
+    {
+      "arg": "--order",
+      "label": "Order",
+      "kind": "choice",
+      "default": "rounds",
+      "group": "Capture planner",
+      "choices": [
+        {
+          "label": "Rounds",
+          "value": "rounds"
+        },
+        {
+          "label": "Blocks",
+          "value": "blocks"
+        }
+      ]
+    },
+    {
+      "arg": "--repeats",
+      "label": "Between runs",
+      "kind": "choice",
+      "default": "restart",
+      "group": "Capture planner",
+      "choices": [
+        {
+          "label": "Restart CS2",
+          "value": "restart"
+        },
+        {
+          "label": "Reload map",
+          "value": "reload"
+        }
+      ]
+    },
+    {
+      "arg": "--every",
+      "label": "Tests per baseline",
+      "kind": "int",
+      "default": 3,
+      "min": 1,
+      "max": 10,
+      "group": "Capture planner"
+    },
+    {
+      "arg": "--warmup",
+      "label": "Warm-up run",
       "kind": "flag",
-      "group": "Settings to test"
+      "group": "Capture planner",
+      "help": "Warm-up run after each launch"
+    },
+    {
+      "arg": "--aa-base",
+      "label": "Anti-aliasing baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "Anti-aliasing",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "None",
+          "value": "0"
+        },
+        {
+          "label": "CMAA2",
+          "value": "cmaa"
+        },
+        {
+          "label": "2X MSAA",
+          "value": "2"
+        },
+        {
+          "label": "4X MSAA",
+          "value": "4"
+        },
+        {
+          "label": "8X MSAA",
+          "value": "8"
+        }
+      ]
+    },
+    {
+      "arg": "--aa",
+      "label": "Anti-aliasing tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "Anti-aliasing",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "None",
+          "value": "0"
+        },
+        {
+          "label": "CMAA2",
+          "value": "cmaa"
+        },
+        {
+          "label": "2X MSAA",
+          "value": "2"
+        },
+        {
+          "label": "4X MSAA",
+          "value": "4"
+        },
+        {
+          "label": "8X MSAA",
+          "value": "8"
+        }
+      ]
+    },
+    {
+      "arg": "--shadows-base",
+      "label": "Shadow quality baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "Shadow quality",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Medium",
+          "value": "1"
+        },
+        {
+          "label": "High",
+          "value": "2"
+        },
+        {
+          "label": "Very High",
+          "value": "3"
+        }
+      ]
     },
     {
       "arg": "--shadows",
-      "label": "Shadow quality",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "Shadow quality tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "Shadow quality",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Medium",
+          "value": "1"
+        },
+        {
+          "label": "High",
+          "value": "2"
+        },
+        {
+          "label": "Very High",
+          "value": "3"
+        }
+      ]
+    },
+    {
+      "arg": "--textures-base",
+      "label": "Texture detail baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "Texture detail",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Low",
+          "value": "0"
+        },
+        {
+          "label": "Medium",
+          "value": "1"
+        },
+        {
+          "label": "High",
+          "value": "2"
+        }
+      ]
     },
     {
       "arg": "--textures",
-      "label": "Texture detail",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "Texture detail tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "Texture detail",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Low",
+          "value": "0"
+        },
+        {
+          "label": "Medium",
+          "value": "1"
+        },
+        {
+          "label": "High",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "arg": "--filtering-base",
+      "label": "Texture filtering baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "Texture filtering",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Bilinear",
+          "value": "0"
+        },
+        {
+          "label": "Trilinear",
+          "value": "1"
+        },
+        {
+          "label": "Anisotropic 2X",
+          "value": "2"
+        },
+        {
+          "label": "Anisotropic 4X",
+          "value": "3"
+        },
+        {
+          "label": "Anisotropic 8X",
+          "value": "4"
+        },
+        {
+          "label": "Anisotropic 16X",
+          "value": "5"
+        }
+      ]
     },
     {
       "arg": "--filtering",
-      "label": "Texture filtering",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "Texture filtering tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "Texture filtering",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Bilinear",
+          "value": "0"
+        },
+        {
+          "label": "Trilinear",
+          "value": "1"
+        },
+        {
+          "label": "Anisotropic 2X",
+          "value": "2"
+        },
+        {
+          "label": "Anisotropic 4X",
+          "value": "3"
+        },
+        {
+          "label": "Anisotropic 8X",
+          "value": "4"
+        },
+        {
+          "label": "Anisotropic 16X",
+          "value": "5"
+        }
+      ]
+    },
+    {
+      "arg": "--shaders-base",
+      "label": "Shader detail baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "Shader detail",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Low",
+          "value": "0"
+        },
+        {
+          "label": "High",
+          "value": "1"
+        }
+      ]
     },
     {
       "arg": "--shaders",
-      "label": "Shader detail",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "Shader detail tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "Shader detail",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Low",
+          "value": "0"
+        },
+        {
+          "label": "High",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "arg": "--particles-base",
+      "label": "Particle detail baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "Particle detail",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Low",
+          "value": "0"
+        },
+        {
+          "label": "Medium",
+          "value": "1"
+        },
+        {
+          "label": "High",
+          "value": "2"
+        },
+        {
+          "label": "Very High",
+          "value": "3"
+        }
+      ]
     },
     {
       "arg": "--particles",
-      "label": "Particle detail",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "Particle detail tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "Particle detail",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Low",
+          "value": "0"
+        },
+        {
+          "label": "Medium",
+          "value": "1"
+        },
+        {
+          "label": "High",
+          "value": "2"
+        },
+        {
+          "label": "Very High",
+          "value": "3"
+        }
+      ]
+    },
+    {
+      "arg": "--ao-base",
+      "label": "Ambient occlusion baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "Ambient occlusion",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        },
+        {
+          "label": "Medium",
+          "value": "2"
+        },
+        {
+          "label": "High",
+          "value": "3"
+        }
+      ]
     },
     {
       "arg": "--ao",
-      "label": "Ambient occlusion",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "Ambient occlusion tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "Ambient occlusion",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        },
+        {
+          "label": "Medium",
+          "value": "2"
+        },
+        {
+          "label": "High",
+          "value": "3"
+        }
+      ]
+    },
+    {
+      "arg": "--hdr-base",
+      "label": "HDR baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "HDR",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Performance",
+          "value": "3"
+        },
+        {
+          "label": "Quality",
+          "value": "-1"
+        }
+      ]
     },
     {
       "arg": "--hdr",
-      "label": "HDR",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "HDR tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "HDR",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Performance",
+          "value": "3"
+        },
+        {
+          "label": "Quality",
+          "value": "-1"
+        }
+      ]
+    },
+    {
+      "arg": "--parallax-base",
+      "label": "Parallax occlusion baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "Parallax occlusion",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        },
+        {
+          "label": "Enabled",
+          "value": "1"
+        }
+      ]
     },
     {
       "arg": "--parallax",
-      "label": "Parallax occlusion",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "Parallax occlusion tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "Parallax occlusion",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        },
+        {
+          "label": "Enabled",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "arg": "--fsr-base",
+      "label": "FSR baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "FSR",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Performance",
+          "value": "4"
+        },
+        {
+          "label": "Balanced",
+          "value": "3"
+        },
+        {
+          "label": "Quality",
+          "value": "2"
+        },
+        {
+          "label": "Ultra Quality",
+          "value": "1"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        }
+      ]
     },
     {
       "arg": "--fsr",
-      "label": "FSR",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "FSR tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "FSR",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Performance",
+          "value": "4"
+        },
+        {
+          "label": "Balanced",
+          "value": "3"
+        },
+        {
+          "label": "Quality",
+          "value": "2"
+        },
+        {
+          "label": "Ultra Quality",
+          "value": "1"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        }
+      ]
+    },
+    {
+      "arg": "--reflex-base",
+      "label": "NVIDIA Reflex baseline",
+      "kind": "choice",
+      "group": "Settings",
+      "row": "NVIDIA Reflex",
+      "column": "Baseline",
+      "choices": [
+        {
+          "label": "Yours",
+          "value": null
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        },
+        {
+          "label": "Enabled",
+          "value": "1"
+        },
+        {
+          "label": "Enabled + Boost",
+          "value": "2"
+        }
+      ]
     },
     {
       "arg": "--reflex",
-      "label": "NVIDIA Reflex",
-      "kind": "flag",
-      "group": "Settings to test"
+      "label": "NVIDIA Reflex tests",
+      "kind": "multi",
+      "group": "Settings",
+      "row": "NVIDIA Reflex",
+      "column": "Test values",
+      "choices": [
+        {
+          "label": "One step",
+          "value": "step"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        },
+        {
+          "label": "Enabled",
+          "value": "1"
+        },
+        {
+          "label": "Enabled + Boost",
+          "value": "2"
+        }
+      ]
     }
   ]
 }

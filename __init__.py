@@ -1,31 +1,51 @@
 """Auto CS2 Benchmark: a Frametrace extension.
 
     python -m frametrace ext run cs2-auto --runs 5
-    python -m frametrace ext run cs2-auto --runs 3 --aa --shadows
+    python -m frametrace ext run cs2-auto --runs 3 --aa 2,4 --shadows --order blocks
 
-Runs the Frametrace CS2 benchmark map (frametrace_mirage, from the Steam Workshop) the given
-number of times. Frametrace records the map's four sections (the camera cuts between them aren't
-measured) and the numbers of each, keeps CS2's own VProf report with each run, and bundles the
-runs. With settings named (--aa, --shadows, ...), it tests each of them one step from your own
-value instead, against runs on your own settings in between (settingsqueue.py). Subscribe to the
-map on the Workshop first, so Steam downloads it.
+Runs the Frametrace CS2 benchmark map (frametrace_mirage, from the Steam Workshop) and records
+every run on its own. Frametrace records the map's four sections (the camera cuts between them
+aren't measured) and the numbers of each, keeps CS2's own VProf report with each run, and
+bundles the runs. With settings to test (--aa 2,4, --shadows, ...) its Capture planner
+(planner.py) runs each test value against a baseline, your own settings or the baseline values
+you set (--aa-base 2), in rounds or blocks, a CS2 restart or a map reload between runs, with a
+warm-up run after each launch if you like; your cs2_video.txt is put back at the end. Subscribe
+to the map on the Workshop first, so Steam downloads it.
+
+preview(look, argv) gives the window the plan before Start: the setups, their order, the CS2
+launches and how long it takes.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 
-from . import markers, runner, settingsqueue, video
+from . import markers, planner, runner, settingsqueue, video
 
 USAGE = "python -m frametrace ext run cs2-auto"
 
 
-def run(host, argv: list[str]) -> int:
+def _words(s: video.Setting) -> str:
+    return ", ".join(f"{c.value} {c.word}" for c in video.choices(s))
+
+
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=USAGE, description=__doc__.split("\n\n")[2].strip())
+    ap.add_argument("--runs", type=int, default=3, help="runs of each setup (3)")
     ap.add_argument(
-        "--runs", type=int, default=5,
-        help="how many runs (5); with settings named, how many runs of each setting",
+        "--order", choices=planner.ORDERS, default="rounds",
+        help="rounds: a baseline run, then one run of each test, again (a launch per run); "
+             "blocks: each setup's runs in a row (rounds)",
     )  # fmt: skip
+    ap.add_argument(
+        "--repeats", choices=planner.REPEATS,
+        help="restart: CS2 is launched again for every run (the default); reload: a block's "
+             "runs in one launch, the map loading itself again between them",
+    )  # fmt: skip
+    ap.add_argument("--every", type=int, default=3, help="tests between two baselines (3)")
+    ap.add_argument("--warmup", action="store_true", help="a run after each launch, unrecorded")
     ap.add_argument(
         "--workshop-id",
         help=f"run another Workshop item, a test upload say (default {markers.WORKSHOP_ID})",
@@ -40,44 +60,117 @@ def run(host, argv: list[str]) -> int:
     ap.add_argument(
         "--runs-per-launch",
         type=int,
-        help="launch CS2 again after this many runs (default: all runs in one launch)",
+        help="the most runs in one CS2 launch (implies --repeats reload; 1 is --repeats restart)",
     )
     ap.add_argument(
         "--cooldown", type=float, default=3, help="seconds between two launches of CS2 (3)"
     )
     tests = ap.add_argument_group(
         "settings to test",
-        "each one step from your own value (one step cheaper, or up from the cheapest), "
-        "against a run on your own settings before each run of it; cs2_video.txt is put back",
+        f"values to test against the baseline, comma-separated; without values, one step from "
+        f"the baseline's value ({video.STEP}). cs2_video.txt is put back at the end",
     )
     for s in video.SETTINGS:
-        tests.add_argument(s.arg, action="store_true", help=s.menu)
+        tests.add_argument(s.arg, nargs="?", const=video.STEP, metavar="VALUES",
+                           help=f"{s.menu}: {_words(s)}")  # fmt: skip
+    base = ap.add_argument_group(
+        "baseline values", "the baseline's value of a setting, if not yours"
+    )
+    for s in video.SETTINGS:
+        base.add_argument(s.arg + "-base", metavar="VALUE", help=f"{s.menu}: {_words(s)}")
+    return ap
+
+
+def options(args) -> planner.Options | str:
+    """The planner's options from the parsed arguments, or what's wrong with them."""
+    if args.runs < 1:
+        return "--runs must be 1 or more."
+    if args.every < 1:
+        return "--every must be 1 or more."
+    if args.runs_per_launch is not None and args.runs_per_launch < 1:
+        return "--runs-per-launch must be 1 or more."
+    repeats = args.repeats or (
+        "reload" if args.runs_per_launch and args.runs_per_launch > 1 else "restart"
+    )
+    opts = planner.Options(
+        runs=args.runs, order=args.order, repeats=repeats, every=args.every,
+        warmup=args.warmup, per_launch=args.runs_per_launch, label=args.label,
+    )  # fmt: skip
+    for s in video.SETTINGS:
+        name = s.arg[2:].replace("-", "_")
+        known = {c.value for c in video.choices(s)}
+        picks = getattr(args, name)
+        if picks:
+            values = [v.strip() for v in picks.split(",") if v.strip()]
+            wrong = [v for v in values if v not in known and v != video.STEP]
+            if wrong:
+                return f"{s.arg}: {', '.join(wrong)} isn't one of {_words(s)} or {video.STEP}."
+            opts.tests[s.arg] = values
+        own = getattr(args, name + "_base")
+        if own:
+            if own not in known:
+                return f"{s.arg}-base: {own} isn't one of {_words(s)}."
+            opts.base[s.arg] = own
+    return opts
+
+
+def preview(look, argv: list[str]) -> list[str]:
+    """The plan for these options, for the window before Start: read from the user's
+    cs2_video.txt, nothing changed."""
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            args = parser().parse_args(argv)
+        except SystemExit:
+            return [f"These options don't parse: see {USAGE} --help."]
+    opts = options(args)
+    if isinstance(opts, str):
+        return [opts]
+    path, _ = video.find(look.steam_root())
+    pairs = None
+    if path is not None:
+        try:
+            pairs = video.read(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pairs = None
+    cp = planner.build(pairs, opts)
+    lines = cp.lines()
+    if pairs is None and cp.touches_file:
+        lines.append(f"No {video.FILE} to read yet: CS2 writes it when it first starts.")
+    return lines
+
+
+def run(host, argv: list[str]) -> int:
     try:
-        args = ap.parse_args(argv)
+        args = parser().parse_args(argv)
     except SystemExit as e:  # --help, or a wrong option: argparse has said why
         return int(e.code or 0)
     workshop_id = args.workshop_id or markers.WORKSHOP_ID
     if not workshop_id.isdigit():
         host.say(f"A Workshop ID is a number, like {markers.WORKSHOP_ID}.")
         return 2
-    if args.runs < 1:
-        host.say("--runs must be 1 or more.")
-        return 2
-    if args.runs_per_launch is not None and args.runs_per_launch < 1:
-        host.say("--runs-per-launch must be 1 or more.")
+    opts = options(args)
+    if isinstance(opts, str):
+        host.say(opts)
         return 2
     plan = runner.Plan(
         workshop_id=str(workshop_id),
-        runs=args.runs,
+        runs=opts.runs,
         map_name=args.map_name or None,
         label=args.label,
         bundle=not args.no_bundle,
         cooldown_s=args.cooldown,
-        per_launch=args.runs_per_launch,
+        per_launch=1 if opts.repeats == "restart" else args.runs_per_launch,
+        warmup=opts.warmup,
     )
-    ticked = [s for s in video.SETTINGS if getattr(args, s.arg[2:].replace("-", "_"))]
-    if ticked:
-        return _queue(host, plan, ticked)
+    if opts.tests or opts.base:
+        try:
+            out = settingsqueue.run_plan(host, plan, opts)
+        except runner.RunFailed as e:
+            host.say(str(e))
+            return 1
+        host.say(f"Done: {len(out.saved)} of {out.total} runs saved.")
+        return 0 if len(out.saved) == out.total and out.restored else 1
+    host.say(f"Capture plan: {planner.build(None, opts).summary()}.")
     try:
         done = runner.run_all(host, plan)
     except runner.RunFailed as e:
@@ -85,18 +178,3 @@ def run(host, argv: list[str]) -> int:
         return 1
     host.say(f"Done: {len(done)} of {plan.runs} runs saved.")
     return 0 if len(done) == plan.runs else 1
-
-
-def _queue(host, plan: runner.Plan, ticked: list[video.Setting]) -> int:
-    """The settings queue: one CS2 launch per run, whatever CS2 launches says."""
-    if plan.per_launch != 1:
-        host.say("The settings queue launches CS2 for every run: it changes settings only while "
-                 "CS2 is closed.")  # fmt: skip
-    plan.per_launch = 1
-    try:
-        out = settingsqueue.run_queue(host, plan, ticked, plan.runs)
-    except runner.RunFailed as e:
-        host.say(str(e))
-        return 1
-    host.say(f"Done: {len(out.saved)} of {out.total} runs saved.")
-    return 0 if len(out.saved) == out.total and out.restored else 1
