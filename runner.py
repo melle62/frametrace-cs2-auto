@@ -102,6 +102,7 @@ class Plan:
     cooldown_s: float = 3
     launch_check_s: float = 20  # Steam's launch to CS2's process; then it's asked once more
     per_launch: int | None = None  # runs per CS2 launch with a map that repeats (None: all)
+    warmup: bool = False  # after each launch, one run that isn't recorded (a map that repeats)
     label: str | None = None
     bundle: bool = True
     max_failures: int = 2  # failed runs in a row before the queue stops
@@ -314,19 +315,21 @@ def _sections(watch: Watch, plan: Plan) -> tuple[markers.Marker, list[Section]]:
 
 def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], n0: int) -> None:
     """Launch CS2 once and record up to `wanted` runs into out: every one of them when the map
-    repeats itself (version 2), one with version 1. CS2 is closed again afterwards, whatever
-    happened; the runs recorded before a failure are kept. n0: the first run's number."""
+    repeats itself (version 2), one with version 1. With plan.warmup the first run after the
+    launch is run and not recorded. CS2 is closed again afterwards, whatever happened; the runs
+    recorded before a failure are kept. n0: the first run's number."""
     if host.running(EXE):
         raise Stuck("CS2 is still running from the run before.")
     watch = Watch(host, log_path)
     cap = None
+    warming = plan.warmup
 
     def begin() -> None:  # a recording for the next run, if there's none yet
         nonlocal cap
         if cap is None:
             cap = _start(host)
 
-    watch.on_vprof_start = begin
+    watch.on_vprof_start = None if warming else begin
     launch(host, plan)
     try:
         recorded = 0
@@ -344,19 +347,33 @@ def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], 
                     "Update the Workshop item (version 1 or later)."
                 )
             version = ready.version or 0
-            begin()  # no profiler line before "ready": record from here
+            if warming and version < REPEATS:
+                host.say(f"Map version {version} doesn't load itself again: no warm-up run.")
+                warming = False
+            if not warming:
+                begin()  # no profiler line before "ready": record from here
             was = in_front(host)
             front = to_front(host)
             if was and not front:
                 host.say(f"CS2 brought to the front ({was} was in front).")
-            elif front:
+            elif front and not warming:
                 host.say(f"CS2 isn't the window in front ({front} is): click into CS2 before "
                          "the measuring starts, or this run is thrown away.")  # fmt: skip
             start = watch.next(lambda m: m.is_map("start"), plan.start_timeout_s, "start marker")
-            watch.measuring = True
-            watch.check_front()
+            watch.measuring = not warming  # a warm-up isn't measured: the front doesn't matter
+            if not warming:
+                watch.check_front()
             end, sections = _sections(watch, plan)
             watch.measuring = False
+            if warming:
+                if watch.report(plan.report_timeout_s) is None:
+                    raise RunFailed("The map didn't load itself again after the warm-up run.")
+                warming = False
+                watch.vprof_started = None
+                watch.on_vprof_start = begin
+                begin()  # before the map has loaded again, so the recording covers its loading
+                host.say("Warm-up run done (not recorded).")
+                continue
             if not sections:
                 raise RunFailed("The map marked no sections.")
             more = version >= REPEATS and recorded + 1 < wanted
@@ -433,24 +450,41 @@ def tag(r: Recorded) -> str:
     return f"Frametrace Mirage v{r.version}"
 
 
-def record_one(host, plan: Plan, log_path: Path, n: int) -> Done:
-    """One run in a CS2 launch of its own, analyzed once CS2 has closed (the settings queue's
-    step). Raises RunFailed when it went wrong; nothing of it is kept then."""
+def record_launch(
+    host, plan: Plan, log_path: Path, n0: int, wanted: int
+) -> tuple[list[Done], RunFailed | None]:
+    """One CS2 launch of `wanted` runs (the Capture planner's step), each analyzed once CS2 has
+    closed. Returns the runs saved and what went wrong, if anything: the runs before a failure
+    are kept. CS2 that won't close (Stuck) throws them all away and is raised."""
     recorded: list[Recorded] = []
+    error: RunFailed | None = None
     try:
-        session(host, plan, log_path, 1, recorded, n)
-    except RunFailed:
-        for r in recorded:  # CS2 wouldn't close after the run: it's thrown away too
+        session(host, plan, log_path, wanted, recorded, n0)
+    except Stuck:
+        for r in recorded:
             r.cap.discard()
         raise
-    r = recorded[0]
-    try:
-        folder, result = r.cap.finish(r.window, game_report=r.game_report())
-    except ExtensionError as e:
-        raise RunFailed(f"The capture failed: {e}") from e
-    host.save_user([folder], benchmark=tag(r))
-    result.setdefault("user", {})["benchmark"] = tag(r)
-    return Done(folder, result, r.version, r.loop)
+    except RunFailed as e:
+        error = e
+    done: list[Done] = []
+    for r in recorded:
+        try:
+            folder, result = r.cap.finish(r.window, game_report=r.game_report())
+        except ExtensionError as e:
+            error = error or RunFailed(f"The capture failed: {e}")
+            continue
+        host.save_user([folder], benchmark=tag(r))
+        result.setdefault("user", {})["benchmark"] = tag(r)
+        done.append(Done(folder, result, r.version, r.loop))
+    return done, error
+
+
+def record_one(host, plan: Plan, log_path: Path, n: int) -> Done:
+    """One run in a CS2 launch of its own. Raises RunFailed when it went wrong."""
+    done, error = record_launch(host, plan, log_path, n, 1)
+    if error:
+        raise error
+    return done[0]
 
 
 def run_all(host, plan: Plan) -> list[Done]:

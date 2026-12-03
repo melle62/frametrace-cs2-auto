@@ -6,9 +6,10 @@ same file into each run's result.json (`game_settings`), with the `setting.` lef
 how the queue checks afterwards that CS2 kept the value it ran with.
 
 Each setting is a ladder of the values CS2's menu offers, cheapest first, from the frametrace-cs2
-skill's settings map. A test changes one setting one step: one step cheaper than the user's own
-value, or, when that is already the cheapest the queue allows, one step up. One key changes per
-test, so every pair counts as a one-change comparison for the shared data.
+skill's settings map; choices() adds CMAA2 to anti-aliasing. A test (planner.py) sets one
+setting to one of them: a value the user picked, or one step from the baseline's value (one step
+cheaper, or one step up from the cheapest). One key changes per test, except between MSAA and
+CMAA2 (two), so a pair counts as a one-change comparison for the shared data.
 
 Melvin's rules (AGENTS.md): Dynamic Shadows is never tested (its only other value is "Sun
 Only"), Global Shadow Quality never goes to Low (Medium is the lowest on its ladder), and Boost
@@ -81,6 +82,62 @@ class Test:
     def label(self) -> str:
         """The B runs' label in the captures list: "Global Shadow Quality High → Medium"."""
         return f"{self.setting.menu} {self.a_word} → {self.b_word}"
+
+
+CMAA2 = "cmaa"  # the anti-aliasing choice CMAA2, as the window passes it: MSAA None + CMAA on
+STEP = "step"  # a test value: one step from the baseline's value, as plan() picks it
+
+
+@dataclass(frozen=True)
+class Choice:
+    """One value of a setting as CS2's menu offers it, and what it writes to cs2_video.txt."""
+
+    value: str  # as the window passes it: "2", "cmaa"
+    word: str  # CS2's menu word: "2X MSAA"
+    keys: tuple[tuple[str, str], ...]  # (key without "setting.", value)
+
+
+def choices(setting: Setting) -> tuple[Choice, ...]:
+    """The setting's values in the menu's order, cheapest first. Anti-aliasing writes two keys,
+    so MSAA and CMAA2 never stay on together: CMAA2 is MSAA None with r_csgo_cmaa_enable 1."""
+    if setting.key != "msaa_samples":
+        return tuple(Choice(v, w, ((setting.key, v),)) for v, w in setting.ladder)
+    out = [Choice(v, w, ((setting.key, v), (CMAA, "0"))) for v, w in setting.ladder]
+    out.insert(1, Choice(CMAA2, "CMAA2", ((setting.key, "0"), (CMAA, "1"))))
+    return tuple(out)
+
+
+def choice(setting: Setting, value: str) -> Choice | None:
+    return next((c for c in choices(setting) if c.value == value), None)
+
+
+def _value(values: dict[str, str], key: str) -> str | None:
+    """A key's value in the file; CMAA2's key counts as off when the file doesn't have it."""
+    return values.get(key, "0" if key == CMAA else None)
+
+
+def current(setting: Setting, values: dict[str, str]) -> Choice | None:
+    """The choice the file's values (video.plain) make, or None when it has none of them."""
+    for c in choices(setting):
+        if all((v := _value(values, k)) is not None and same(v, want) for k, want in c.keys):
+            return c
+    return None
+
+
+def step(setting: Setting, base: Choice) -> Choice:
+    """One step from base, as plan() picks it: one step cheaper, or up from the cheapest; from
+    CMAA2, CMAA2 off (None, one key)."""
+    if base.value == CMAA2:
+        return choices(setting)[0]
+    ladder = [c for c in choices(setting) if c.value != CMAA2]
+    at = next(i for i, c in enumerate(ladder) if c.value == base.value)
+    return ladder[at - 1] if at > 0 else ladder[1]
+
+
+def changes(base: Choice, to: Choice) -> dict[str, str]:
+    """The keys that differ between two choices of a setting, with to's values."""
+    was = dict(base.keys)
+    return {k: v for k, v in to.keys if k not in was or not same(was[k], v)}
 
 
 def same(a: str, b: str) -> bool:

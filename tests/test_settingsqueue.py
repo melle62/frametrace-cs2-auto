@@ -209,12 +209,17 @@ def test_the_queue_shares_baseline_runs_binds_them_and_puts_the_file_back(tmp_pa
         assert fields[n]["bundle"] == names[2] and fields[n]["baseline"] == base
 
     said = host.said
-    assert said[0].startswith("Settings queue: 2 settings, 2 runs each, with runs on your "
-                              "settings between them: 7 runs, about 17 min.")  # fmt: skip
+    assert said[:5] == [
+        "Capture plan: 7 runs in 7 CS2 launches, about 16 min.",  # 13 runs of 9 before
+        "  A: Your settings",
+        "  B1: Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA",
+        "  B2: Global Shadow Quality High → Medium",
+        "  Order: A B1 B2 | A B2 B1 | A",
+    ]
     assert "Run 2 of 7: Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA." in said
     assert "Run 1 of 7: your settings." in said
     end = said[said.index("cs2_video.txt is back as it was.") :]
-    assert end[1].startswith("Against your settings, either side of each run")
+    assert end[1].startswith("Against the baseline, either side of each run")
     # the drift (1 FPS a launch) cancels against the A runs either side, weighted by distance,
     # also for a run two places from one of them: exactly +5.0% and +2.0%
     assert end[2] == ("Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA, 2 runs: average "
@@ -238,8 +243,7 @@ def test_the_extension_runs_the_queue_from_its_checkboxes(tmp_path):
     host = QueueHost(tmp_path, [script()] * 3)
     code = ext.run(host, ["--runs", "1", "--aa", "--label", "Dev PC 2026-12-02"])
     assert code == 0
-    assert host.said[0] == ("The settings queue launches CS2 for every run: it changes settings "
-                            "only while CS2 is closed.")  # fmt: skip
+    assert host.said[0] == "Capture plan: 3 runs in 3 CS2 launches, about 7 min."
     assert host.said[-1] == "Done: 3 of 3 runs saved."
     assert host.user_fields()["20261202-220000-cs2"]["label"] == "Dev PC 2026-12-02"
     assert host.video.read_bytes() == VIDEO.encode()
@@ -282,7 +286,10 @@ def test_nothing_to_test_changes_nothing(tmp_path):
     low = VIDEO.replace('shadow_quality"\t\t"2', 'shadow_quality"\t\t"0')
     host = QueueHost(tmp_path, [], video_text=low)
     assert ext.run(host, ["--shadows", "--parallax"]) == 1
-    assert host.said[-1] == "None of the ticked settings can be tested from your settings."
+    assert ("Shadow quality: your value 0 isn't one the planner offers (Shadow quality Low is "
+            "never run), left as it is.") in host.said  # fmt: skip
+    assert "Parallax occlusion: not in your cs2_video.txt, left as it is." in host.said
+    assert host.said[-1] == "Nothing to run as planned: every value is left out."
     assert host.launches == [] and host.video.read_bytes() == low.encode()
     assert not (tmp_path / "extension-data" / "cs2-auto" / "backups.json").exists()
 
@@ -302,15 +309,32 @@ def test_cs2_running_stops_before_anything_changes(tmp_path):
     assert host.video.read_bytes() == VIDEO.encode()
 
 
-def test_the_manifest_offers_every_setting_as_a_checkbox():
+def test_the_manifest_s_planner_offers_every_setting_and_value():
+    """The window's Capture planner: a row per setting, its baseline (yours, or a value) and its
+    test values (one step, or any of the menu's values); no Shadow quality Low, no Dynamic
+    Shadows."""
     manifest = json.loads((ROOT / "frametrace-extension.json").read_text(encoding="utf-8"))
-    flags = [o for o in manifest["options"] if o["kind"] == "flag"]
-    assert [(o["arg"], o["label"]) for o in flags] == [(s.arg, s.label) for s in video.SETTINGS]
-    assert {o.get("group") for o in flags} == {"Settings to test"}
+    table = [o for o in manifest["options"] if o.get("group") == "Settings"]
+    assert [o["row"] for o in table[::2]] == [s.label for s in video.SETTINGS]
+    for s, (base, tests) in zip(video.SETTINGS, zip(table[::2], table[1::2])):
+        values = [(c.word, c.value) for c in video.choices(s)]
+        assert (base["arg"], base["kind"], base["column"]) == (s.arg + "-base", "choice",
+                                                               "Baseline")  # fmt: skip
+        assert [(c["label"], c["value"]) for c in base["choices"]] == [("Yours", None), *values]
+        assert (tests["arg"], tests["kind"], tests["column"]) == (s.arg, "multi", "Test values")
+        assert [(c["label"], c["value"]) for c in tests["choices"]] == [("One step", "step"),
+                                                                        *values]  # fmt: skip
+    shadows = next(o for o in table if o["arg"] == "--shadows")
+    assert "Low" not in [c["label"] for c in shadows["choices"]]
+    assert not any("dynamic" in o["arg"] for o in manifest["options"])
+    planner_opts = [o["arg"] for o in manifest["options"] if o.get("group") == "Capture planner"]
+    assert planner_opts == ["--runs", "--order", "--repeats", "--every", "--warmup"]
     assert "cs2_video.txt" in manifest["access"]
-    extension.Manifest.read(ROOT)  # Frametrace accepts it
-    argv = extension.argv_for(extension.Manifest.read(ROOT).options, {"--aa": True, "--ao": True})
-    assert argv[-2:] == ["--aa", "--ao"]
+    options = extension.Manifest.read(ROOT).options  # Frametrace accepts it
+    argv = extension.argv_for(options, {"--aa": ["2", "step"], "--ao-base": "2", "--ao": True})
+    assert argv == ["--runs", "3", "--order", "rounds", "--repeats", "restart", "--every", "3",
+                    "--aa", "step,2", "--ao-base", "2"]  # fmt: skip
+    assert ext.options(ext.parser().parse_args(argv)).tests == {"--aa": ["step", "2"]}
 
 
 def test_settings_read_from_another_file_stop_the_queue_and_name_it(tmp_path):
@@ -337,3 +361,62 @@ def test_read_from_takes_the_video_file_s_name():
     assert settingsqueue.read_from({"game_settings": {"source": "/x/cfg/cs2_video.txt"}}) == (
         "cs2_video.txt"
     )
+
+
+def test_blocks_reload_the_map_after_a_warm_up_on_a_baseline_of_its_own(tmp_path):
+    """The Capture planner (Melvin, 2026-12-03): a baseline of MSAA 2X instead of his 4X,
+    Shadows Medium against it, two runs each in blocks, one launch a block with a warm-up run
+    first."""
+    from frametrace_ext_cs2_auto import planner
+    from test_runner import script_v2
+
+    host = QueueHost(tmp_path, [script_v2(loops=3)] * 3)
+    opts = planner.Options(runs=2, order="blocks", repeats="reload", warmup=True,
+                           base={"--aa": "2"}, tests={"--shadows": ["1"]})  # fmt: skip
+    out = settingsqueue.run_plan(host, plan(), opts)
+    assert out.total == 6 and len(out.saved) == 6 and out.restored
+    assert host.video.read_bytes() == VIDEO.encode()
+    ran = [(r["msaa_samples"], r["videocfg_shadow_quality"]) for r in host.ran_with]
+    assert ran == [("2", "2"), ("2", "1"), ("2", "2")]  # a launch a block
+    assert len(host.captures) == 6  # the warm-up runs aren't recorded
+    assert host.said.count("Warm-up run done (not recorded).") == 3
+    assert host.said[:4] == [
+        "Capture plan: 6 runs in 3 CS2 launches, each launch after a warm-up run, about 18 min.",
+        "  A: Your settings, with Anti-aliasing 2X MSAA",
+        "  B1: Global Shadow Quality High → Medium",
+        "  Order: A×2 B1×2 | A×2",
+    ]
+    assert "Runs 3-4 of 6: Global Shadow Quality High → Medium." in host.said
+    fields = host.user_fields()
+    names = sorted(fields)
+    assert {fields[n]["label"] for n in names[:2] + names[4:]} == {
+        "Your settings, with Anti-aliasing 2X MSAA"
+    }
+    assert {fields[n]["baseline"] for n in names} == {names[0]}
+    # the drift (1 FPS a launch) cancels against the blocks either side, each its mean
+    assert any(s.startswith("Global Shadow Quality High → Medium, 2 runs: average +2.0%")
+               for s in host.said)  # fmt: skip
+
+
+def test_cmaa2_from_msaa_writes_both_keys(tmp_path):
+    host = QueueHost(tmp_path, [script()] * 3)
+    from frametrace_ext_cs2_auto import planner
+
+    out = settingsqueue.run_plan(host, plan(), planner.Options(runs=1, tests={"--aa": ["cmaa"]}))
+    assert len(out.saved) == 3 and out.restored
+    b = host.ran_with[1]
+    assert (b["msaa_samples"], b["r_csgo_cmaa_enable"]) == ("0", "1")
+    assert "Run 2 of 3: Multisampling Anti-Aliasing Mode 4X MSAA → CMAA2." in host.said
+
+
+def test_a_launch_that_fails_mid_block_keeps_its_runs_and_runs_the_rest_again(tmp_path):
+    from frametrace_ext_cs2_auto import planner
+    from test_runner import script_v2
+
+    host = QueueHost(tmp_path, [script_v2(loops=2, last_ends=False), script_v2(loops=1)])
+    opts = planner.Options(runs=2, repeats="reload", base={"--aa": "2"})
+    out = settingsqueue.run_plan(host, plan(), opts)
+    assert len(out.saved) == 2 and len(host.launches) == 2 and out.restored
+    assert any(s.startswith("Run 2 failed: No next marker") for s in host.said)
+    assert "Run 2 of 2 again: the baseline." in host.said
+    assert all(r["msaa_samples"] == "2" for r in host.ran_with)

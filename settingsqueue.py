@@ -1,42 +1,38 @@
-"""The settings queue: each ticked CS2 setting against the user's own settings, run by run.
+"""Running a Capture plan (planner.py): each setup's runs, the file written before each launch.
 
-    A B1 B2 B3 A   one round with three settings; as many rounds as Runs asks for, then a last A
+    A B1 B2 B3 A   one round of three tests in Rounds; Blocks run each setup's runs in a row
 
-A is the user's own cs2_video.txt, exactly as it was. B is that file with one setting moved one
-step (video.plan). Every run is a CS2 launch of its own, and the file is written while CS2 is
-closed. The settings share the runs on the user's settings between them: at most BETWEEN of
-them run between two A runs, so 3 settings x 3 runs take 13 runs (19 when each setting had an
-A run of its own, until 2026-12-03). Each B run is measured against the A run before and the A
-run after it, weighted by how far each is (a slow drift of the PC, about 1% in 12 minutes on the
-dev PC, cancels out). The settings take turns being first in a round, and a queue stopped early
-still has every setting measured in the rounds it finished.
+A is the user's own cs2_video.txt, or that file with the planner's baseline values; each test is
+A with one setting at one test value. The file is written while CS2 is closed, before each launch.
+Each B run is measured against the A runs before and after it, weighted by how far each is (a
+slow drift of the PC, about 1% in 12 minutes on the dev PC, cancels out); A runs in a row count
+as their mean. A plan stopped early still has every test measured in the runs it finished.
 
-    1. Back up cs2_video.txt (host.backup). Frametrace puts it back when the run ends, and
-       before the next run if this one never ends (a crash, a power cut).
-    2. Before each run: put the file back as it was (host.restore, then back it up again) and,
-       for a B run, change its one key (host.edit_keyvalues). Read it back to be sure.
-    3. Record the run (runner.record_one). Then check, in the run's result.json, which
-       Frametrace reads from the same file after CS2 has closed, that CS2 kept every tested key
-       at the value it ran with. If it didn't (Steam Cloud putting an older file back, or CS2
-       rewriting a value), the run is labelled "Not counted" and the queue stops.
-    4. Bind the runs as the captures list does: A's runs are the baseline bundle, each test's B
+    1. Back up cs2_video.txt (host.backup), when the plan changes any setting. Frametrace puts it
+       back when the run ends, and before the next run if this one never ends (a crash).
+    2. Before each launch: put the file back as it was (host.restore, then back it up again) and
+       write the setup's values (host.edit_keyvalues). Read it back to be sure.
+    3. Record the launch's runs (runner.record_launch). Then check, in each run's result.json,
+       which Frametrace reads from the same file after CS2 has closed, that CS2 kept every value
+       the plan set. If it didn't (Steam Cloud putting an older file back, or CS2 rewriting a
+       value), the run is labelled "Not counted" and the plan stops.
+    4. Bind the runs as the captures list does: A's runs are the baseline bundle, each test's
        runs a bundle labelled with its one change, all bound to the baseline, so the baseline
        page, Compare and the frametrace-cs2 skill read them as hand-made runs.
-    5. At the end (also after Stop): put the file back, then print each setting's cost against
-       the A runs either side of its B runs, with the noise band in mind.
+    5. At the end (also after Stop): put the file back, then print each test's cost against the
+       A runs either side of its runs, with the noise band in mind.
 """
 
 from __future__ import annotations
 
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import runner, video
+from . import planner, runner, video
 
-MIN_PER_RUN = 2.4  # dev PC, 2026-12-03: 157 s a run with a 15 s cooldown, now 3 s
-BETWEEN = 3  # most settings run between two runs on the user's settings
-A_LABEL = "Your settings"  # the baseline bundle's label unless the run is given a name
+BETWEEN = 3  # most settings run between two runs on the user's settings (the planner's default)
+A_LABEL = planner.A_LABEL
 # Compare's noise bands (AGENTS.md "Numbers to know"): outside them a difference is real
 BANDS = (
     ("avg_fps", "average", 1.0),
@@ -47,34 +43,45 @@ BANDS = (
 
 @dataclass
 class Saved:
-    n: int  # its place in the queue
-    test: video.Test | None  # None: the user's own settings (A)
+    n: int  # its place in the plan
+    setup: planner.Setup
     done: runner.Done
 
 
-def steps(tests: list[video.Test], rounds: int) -> list[video.Test | None]:
-    """The queue's order: an A run, then up to BETWEEN settings, again, then a last A. Each round
-    starts with the next setting, so none is always the one right after A."""
-    out: list[video.Test | None] = []
-    k = len(tests)
-    for r in range(rounds):
-        turn = tests[r % k :] + tests[: r % k]
-        for i in range(0, k, BETWEEN):
-            out += [None, *turn[i : i + BETWEEN]]
-    return out + [None]
+def steps(tests: list, rounds: int) -> list:
+    """Rounds' order (planner.rounds) with at most BETWEEN settings between two A runs."""
+    return planner.rounds(tests, rounds, BETWEEN)
+
+
+def _a_group(saved: list[Saved], j: int, way: int) -> list[int]:
+    """The A runs in a row nearest to run j, before it (way -1) or after it (way 1)."""
+    i = j + way
+    while 0 <= i < len(saved) and not saved[i].setup.is_base:
+        i += way
+    group = []
+    while 0 <= i < len(saved) and saved[i].setup.is_base:
+        group.append(i)
+        i += way
+    return group
+
+
+def _mean_at(saved: list[Saved], group: list[int], key: str) -> tuple[float, float] | None:
+    found = [(i, v) for i in group if (v := _stat(saved[i].done, key))]
+    if not found:
+        return None
+    return statistics.fmean(i for i, _ in found), statistics.fmean(v for _, v in found)
 
 
 def reference(saved: list[Saved], j: int, key: str) -> float | None:
-    """The A runs' number at B run j's place: the A run before and the A run after it, each
-    weighted by how near it is, so a steady drift cancels; one of them if the other is
-    missing."""
-    before = next((i for i in range(j - 1, -1, -1) if saved[i].test is None), None)
-    after = next((i for i in range(j + 1, len(saved)) if saved[i].test is None), None)
-    a = _stat(saved[before].done, key) if before is not None else None
-    b = _stat(saved[after].done, key) if after is not None else None
+    """The A runs' number at B run j's place: the A runs before and after it (a block of them
+    counts as its mean at its middle), each weighted by how near it is, so a steady drift
+    cancels; one side if the other is missing."""
+    a = _mean_at(saved, _a_group(saved, j, -1), key)
+    b = _mean_at(saved, _a_group(saved, j, 1), key)
     if a and b:
-        return a + (b - a) * (j - before) / (after - before)
-    return a or b
+        (ia, va), (ib, vb) = a, b
+        return va + (vb - va) * (j - ia) / (ib - ia)
+    return (a or b or (None, None))[1]
 
 
 def read_from(result: dict) -> str | None:
@@ -112,22 +119,26 @@ def put_back(host, path: Path, original: bytes) -> None:
         raise runner.Stop(f"{video.FILE} couldn't be put back as it was before a run.")
 
 
-def change(host, path: Path, test: video.Test) -> None:
-    host.edit_keyvalues(path, {test.spelled: test.b})
-    now = video.read(path.read_text(encoding="utf-8", errors="replace")).get(test.spelled)
-    if now is None or not video.same(now, test.b):
-        raise runner.Stop(f"{video.FILE} didn't take {test.key} {test.b} (it reads {now}).")
+def change(host, path: Path, pairs: dict[str, str], writes: dict[str, str]) -> None:
+    """Write a setup's values (keys without "setting.") over the file, spelled as it spells
+    them, and read them back."""
+    spelled = {video.spelling(pairs, k): v for k, v in writes.items()}
+    host.edit_keyvalues(path, spelled)
+    now = video.read(path.read_text(encoding="utf-8", errors="replace"))
+    for key, want in spelled.items():
+        if now.get(key) is None or not video.same(now[key], want):
+            raise runner.Stop(f"{video.FILE} didn't take {key} {want} (it reads {now.get(key)}).")
 
 
-def organize(host, saved: list[Saved], test: video.Test | None, a_label: str) -> None:
+def organize(host, saved: list[Saved], setup: planner.Setup) -> None:
     """A's runs as the baseline (a bundle once there are two), a test's runs as a bundle
     labelled with its one change, every one bound to the baseline."""
-    base = next(s.done.folder.name for s in saved if s.test is None)
-    folders = sorted((s.done.folder for s in saved if s.test is test), key=lambda f: f.name)
+    base = next((s.done.folder.name for s in saved if s.setup.is_base), None)
+    folders = sorted((s.done.folder for s in saved if s.setup is setup), key=lambda f: f.name)
     host.save_user(
         folders,
         bundle=folders[0].name if len(folders) > 1 else None,
-        label=test.label if test else a_label,
+        label=setup.label,
         baseline=base,
     )
 
@@ -139,14 +150,14 @@ def _stat(done: runner.Done, key: str) -> float | None:
     return float(v) if isinstance(v, (int, float)) and v > 0 else None
 
 
-def costs(saved: list[Saved], tests: list[video.Test]) -> list[str]:
-    """Each test against the A runs either side of each of its B runs (reference), so a drift
-    through the queue cancels out."""
+def costs(saved: list[Saved], tests: list[planner.Setup]) -> list[str]:
+    """Each test against the A runs either side of each of its runs (reference), so a drift
+    through the plan cancels out."""
     lines = []
     for t in tests:
         diffs: dict[str, list[float]] = {k: [] for k, _, _ in BANDS}
         for j, s in enumerate(saved):
-            if s.test is not t:
+            if s.setup is not t:
                 continue
             for key, found in diffs.items():
                 b = _stat(s.done, key)
@@ -173,7 +184,7 @@ def costs(saved: list[Saved], tests: list[video.Test]) -> list[str]:
         runs = f"{n} run{'s' if n > 1 else ''}"
         lines.append(f"{t.label}, {runs}: " + ", ".join(parts))
     if lines:
-        lines.insert(0, "Against your settings, either side of each run (noise: average 1%, "
+        lines.insert(0, "Against the baseline, either side of each run (noise: average 1%, "
                         "lows and latency 3%):")  # fmt: skip
     return lines
 
@@ -186,6 +197,15 @@ class Outcome:
 
 
 def run_queue(host, plan: runner.Plan, settings: list[video.Setting], rounds: int) -> Outcome:
+    """The settings queue before the planner: each setting one step from the user's value, in
+    rounds, a launch per run."""
+    opts = planner.Options(runs=rounds, every=BETWEEN, label=plan.label,
+                           tests={s.arg: [video.STEP] for s in settings})  # fmt: skip
+    return run_plan(host, plan, opts)
+
+
+def run_plan(host, plan: runner.Plan, opts: planner.Options) -> Outcome:
+    """Run a Capture plan to the end, or until it's stopped; the user's file is put back."""
     log_path = runner.ready(host)
     path, accounts = video.find(host.steam_root())
     if path is None:
@@ -195,51 +215,86 @@ def run_queue(host, plan: runner.Plan, settings: list[video.Setting], rounds: in
         )
     original = path.read_bytes()
     pairs = video.read(original.decode("utf-8", errors="replace"))
-    tests: list[video.Test] = []
-    for s in settings:
-        t = video.plan(s, pairs)
-        if isinstance(t, str):
-            host.say(t)
-        else:
-            tests.append(t)
-    if not tests:
-        raise runner.RunFailed("None of the ticked settings can be tested from your settings.")
-    order = steps(tests, rounds)
-    newest = f" (the newest of {accounts} Steam accounts)" if accounts > 1 else ""
-    host.backup(path)
-    host.say(
-        f"Settings queue: {len(tests)} setting{'s' if len(tests) > 1 else ''}, {rounds} run"
-        f"{'s' if rounds > 1 else ''} each, with runs on your settings between them: "
-        f"{len(order)} runs, about {round(len(order) * MIN_PER_RUN)} min. {video.FILE}{newest} "
-        "is backed up and put back at the end."
-    )
-    for t in tests:
-        host.say(f"  {t.label}")
-    a_values = {t.key: t.a for t in tests}
-    a_label = plan.label or A_LABEL
+    cp = planner.build(pairs, opts)
+    for note in cp.notes:
+        host.say(note)
+    if not cp.runnable:
+        raise runner.RunFailed("Nothing to run as planned: every value is left out.")
+    total = cp.runs
+    host.say(f"Capture plan: {cp.summary()}.")
+    host.say(f"  A: {cp.base.label}")
+    for t in cp.tests:
+        host.say(f"  {t.short}: {t.label}")
+    if cp.tests:
+        host.say(f"  Order: {cp.order_line()}")
+    if cp.touches_file:
+        newest = f" (the newest of {accounts} Steam accounts)" if accounts > 1 else ""
+        host.backup(path)
+        host.say(f"{video.FILE}{newest} is backed up and put back at the end.")
     saved: list[Saved] = []
-    failures, retries = 0, plan.retries + len(order) // 10
+    failures, retries = 0, plan.retries + len(cp.launches) // 10
     unchecked = False
-    restored = False
+    restored = not cp.touches_file
+    todo = list(cp.launches)
+    n = 1  # the next run's place in the plan
+    stop = False
     try:
-        i = 0
-        while i < len(order):
+        while todo and not stop:
             host.check()
-            test, n = order[i], i + 1
+            launch = todo[0]
+            setup = launch.setup
             if host.running(runner.EXE):
-                raise runner.Stuck("CS2 is running: the queue changes settings only while it's "
+                raise runner.Stuck("CS2 is running: the plan changes settings only while it's "
                                    "closed.")  # fmt: skip
-            put_back(host, path, original)
-            if test is not None:
-                change(host, path, test)
-            what = test.label if test else "your settings"
-            host.say(f"Run {n} of {len(order)}{' again' if failures else ''}: {what}.")
-            try:
-                done = runner.record_one(host, plan, log_path, n)
-            except runner.RunFailed as e:
+            if cp.touches_file:
+                put_back(host, path, original)
+                if setup.writes:
+                    change(host, path, pairs, setup.writes)
+            what = setup.label if not setup.is_base else (
+                "the baseline" if setup.writes else "your settings")  # fmt: skip
+            again = " again" if failures else ""
+            runs = f"Run {n}" if launch.runs == 1 else f"Runs {n}-{n + launch.runs - 1}"
+            host.say(f"{runs} of {total}{again}: {what}.")
+            lplan = replace(plan, warmup=launch.warmup, per_launch=launch.runs)
+            done, error = runner.record_launch(host, lplan, log_path, n, launch.runs)
+            for d in done:
+                problem = kept(d.result, setup.expect)
+                if problem:
+                    host.save_user([d.folder], label=f"Not counted: {problem}")
+                    if problem.startswith("Frametrace read"):
+                        host.say(f"Run {n}: {problem}, so the plan can't check the run. Update "
+                                 "Frametrace (it reads cs2_video.txt since PR #62). Stopping; "
+                                 "that run is labelled Not counted.")  # fmt: skip
+                    else:
+                        host.say(
+                            f"Run {n}: CS2 didn't run with the settings the plan wrote "
+                            f"({problem}). Steam Cloud may put an older cs2_video.txt back, or "
+                            "CS2 rewrote the value. Stopping; that run is labelled Not counted."
+                        )
+                    stop = True
+                    break
+                if not unchecked and setup.expect and not checked(d.result, setup.expect):
+                    unchecked = True
+                    host.say("Frametrace didn't read the run's settings, so the plan can't "
+                             "check that CS2 kept them.")  # fmt: skip
+                saved.append(Saved(n, setup, d))
+                organize(host, saved, setup)
+                host.say(f"Run {n}: {runner.line(d.result)}")
+                n += 1
+            if stop:
+                break
+            left = launch.runs - len(done)
+            if error is None and left == 0:
+                failures = 0
+                todo.pop(0)
+            elif error is None:  # the map didn't load itself again: the rest in a new launch
+                failures = 0
+                todo[0] = replace(launch, runs=left)
+            else:
+                failures = 0 if done else failures
                 failures += 1
-                host.say(f"Run {n} failed: {e}")
-                if isinstance(e, runner.Stop):
+                host.say(f"Run {n} failed: {error}")
+                if isinstance(error, runner.Stop):
                     break
                 if failures >= plan.max_failures:
                     host.say(f"Stopping after {failures} failed runs in a row.")
@@ -248,47 +303,24 @@ def run_queue(host, plan: runner.Plan, settings: list[video.Setting], rounds: in
                     host.say("Stopping: too many failed runs were run again already.")
                     break
                 retries -= 1
-                host.sleep(plan.cooldown_s)
-                continue
-            failures = 0
-            expected = dict(a_values)
-            if test is not None:
-                expected[test.key] = test.b
-            problem = kept(done.result, expected)
-            if problem:
-                host.save_user([done.folder], label=f"Not counted: {problem}")
-                if problem.startswith("Frametrace read"):
-                    host.say(f"Run {n}: {problem}, so the queue can't check the run. Update "
-                             "Frametrace (it reads cs2_video.txt since PR #62). Stopping; that "
-                             "run is labelled Not counted.")  # fmt: skip
-                else:
-                    host.say(
-                        f"Run {n}: CS2 didn't run with the settings the queue wrote ({problem}). "
-                        "Steam Cloud may put an older cs2_video.txt back, or CS2 rewrote the "
-                        "value. Stopping; that run is labelled Not counted."
-                    )
-                break
-            if not unchecked and not checked(done.result, expected):
-                unchecked = True
-                host.say("Frametrace didn't read the run's settings, so the queue can't check "
-                         "that CS2 kept them.")  # fmt: skip
-            saved.append(Saved(n, test, done))
-            organize(host, saved, test, a_label)
-            host.say(f"Run {n}: {runner.line(done.result)}")
-            i += 1
-            if i < len(order):
+                todo[0] = replace(launch, runs=left)
+            if todo:
                 host.sleep(plan.cooldown_s)
     finally:
-        host.restore()
-        try:
-            restored = path.read_bytes() == original
-        except OSError:
-            restored = False
-        if restored:
-            host.say(f"{video.FILE} is back as it was.")
-        else:
-            host.say(f"{video.FILE} couldn't be put back yet: Frametrace tries again before its "
-                     "next run.")  # fmt: skip
-        for text in costs(saved, tests):
+        if cp.touches_file:
+            host.restore()
+            try:
+                restored = path.read_bytes() == original
+            except OSError:
+                restored = False
+            if restored:
+                host.say(f"{video.FILE} is back as it was.")
+            else:
+                host.say(f"{video.FILE} couldn't be put back yet: Frametrace tries again before "
+                         "its next run.")  # fmt: skip
+        for text in costs(saved, cp.tests):
             host.say(text)
-    return Outcome(saved, len(order), restored)
+        if not cp.tests and len(saved) > 1:
+            for text in runner.spread([s.done for s in saved]):
+                host.say(text)
+    return Outcome(saved, total, restored)
