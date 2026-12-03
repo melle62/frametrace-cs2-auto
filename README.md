@@ -205,6 +205,9 @@ for a B run and reads it back, then records the run as `--runs-per-launch 1` doe
 closes, Frametrace reads the settings into the run's `result.json` from the same file: if a
 tested key isn't at the value the run was meant to have (Steam Cloud putting an older file back
 at launch, or CS2 rewriting a value), the run is labelled `Not counted: …` and the queue stops.
+The same happens when Frametrace read the settings from another file: before frametrace PR #62
+it took the Workshop Tools' `cs2_video_tools.txt` when that was newer (the first queue on the
+dev PC, 2026-12-03), and the line then names that file.
 A failed run is run again with the same file; two in a row stop the queue.
 
 **In the captures list.** Your runs are one bundle labelled *Your settings* (or the Name you
