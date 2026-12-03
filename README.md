@@ -16,7 +16,9 @@ the baseline in the captures list, each test's runs a bundle bound to it, and it
 each test costs against the baseline.
 
 The map (version 2 and later) repeats itself, so one CS2 launch can give many runs: a launch
-costs about 35 s, a run about 100 s with map version 3. Start it and walk away.
+costs about 37 s, a run about 106 s with map version 3. Start it and walk away: while it runs
+Windows doesn't sleep (frametrace PR #64), and the plan's record is written beside the captures
+as it goes.
 
 ## What it touches
 
@@ -195,25 +197,29 @@ the baseline with one setting at one test value, so every test run against a bas
 one-change pair for the shared data. Settings change only while CS2 is closed, so a CS2 launch
 runs one setup. With 3 tests and Runs per setup at 3:
 
-    Rounds             A B1 B2 B3 | A B2 B3 B1 | A B3 B1 B2 | A    13 runs, 13 launches, ~29 min
-    Blocks, restart    A A A B1 B1 B1 B2 B2 B2 B3 B3 B3 | A A A    15 runs, 15 launches, ~34 min
+    Rounds             A B1 B2 B3 | A B2 B3 B1 | A B3 B1 B2 | A    13 runs, 13 launches, ~31 min
+    Blocks, restart    A A A B1 B1 B1 B2 B2 B2 B3 B3 B3 | A A A    15 runs, 15 launches, ~36 min
     Blocks, reload     A×3 B1×3 B2×3 B3×3 | A×3                     15 runs,  5 launches, ~30 min
 
 **Rounds** (the default) spread each test over the whole plan and start each round with the
 next test, so a plan stopped early still has every test measured in the rounds it finished.
 Every run is a launch of its own, since the setup changes every run (*Reload map* applies to
 Blocks only). **Blocks** run a setup's runs in a row; with *Reload map* they share one launch,
-which saves about 25 s for each run after the first (a launch is ~35 s, a map reload ~10 s).
-Runs in one launch may not be independent: on the dev PC the first run after a launch was
-0.9-1.8% faster than the later ones (2026-12-02), and one queue suggested the noise comes from
-launch to launch more than from run length (2026-12-03; a lead, not proven). The **warm-up
-run** (run, not recorded) leaves out the first run after each launch. **Tests per baseline** is
-how many tests run between two baselines (3); fewer means more baseline runs, each test nearer
-one.
+which saves the launch's 37 s for each run after the first. Runs in one launch aren't alike,
+though: in the dev PC's first plan (2026-12-03, 11 launches of 3 runs) the first run after a
+launch was 0.9% faster than its launch's mean, the second 0.25% and the third 0.65% slower, in
+every launch, within 0.2-0.4%. It's CPU time, in the sections with smoke and close quarters. The
+**warm-up run** (run, not recorded) leaves out the first, fastest run, not the slide after it.
+**Tests per baseline** is how many tests run between two baselines (3); fewer means more
+baseline runs, each test nearer one.
 
-The dev PC's level drifts about 1% in 12 minutes (2026-12-02), so each test run is measured
-against the baseline runs before and after it, each weighted by how near it is; a block of
-baseline runs counts as its mean, at its middle. A steady drift cancels.
+So each test run is measured against the baseline runs before and after it **at the same place
+in their launch** (the first run after a launch against the first, and so on), each weighted by
+how near it is, so a steady drift cancels too (the dev PC's level drifts about 1% in 12 minutes,
+2026-12-02). Keep a plan's blocks the same size for that, as the planner makes them. Where no
+baseline run sits at that place (a launch run again after a failure), the baseline runs in a
+row nearest it count, as their mean at their middle. In that first plan this tightened the
+tests' ranges about twofold (CMAA2: -0.7 to +0.9% became -0.3 to +0.4%), the means unchanged.
 
 **Test values.** *One step* is one step cheaper than the baseline's value, or one step up from
 the cheapest (from CMAA2: CMAA2 off). Or tick any of the menu's values, several at a time: each
@@ -243,8 +249,10 @@ missing from your file, or at a value not on its list, is left out with a line s
 **The plan** shows under the panel before Start, read from your file and redrawn as you change
 anything: the baseline's values (*(yours)* where they're yours), each test, the order (`A×3` is
 three runs in one launch, a bar before each baseline), the runs, the CS2 launches and about how
-long (35 s a launch, 100 s a run, 10 s a map reload; dev PC, map version 3), and what was left
-out and why. Run, it prints the same before the first launch.
+long (37 s a launch and 106 s a run, measured on the dev PC with map version 3: the first plan
+took 64.6 min against 65 planned), the disk the captures take for plans of 50 runs or more
+(~18 MB a run), and what was left out and why. Run, it prints the same before the first
+launch.
 
 **Each launch.** CS2 must be closed. The plan puts the file back as it was, writes the setup's
 values and reads them back, launches CS2 and records the launch's runs. After CS2 closes,
@@ -254,7 +262,11 @@ or CS2 rewriting a value), the run is labelled `Not counted: …` and the plan s
 happens when Frametrace read the settings from another file (the Workshop Tools'
 `cs2_video_tools.txt`, before frametrace PR #62), and the line then names that file. A failed
 launch keeps the runs it finished and runs the rest again with the same file; two failures in a
-row stop the plan.
+row stop the plan. When Steam doesn't start CS2 (busy, or updating it), the plan waits 60 s, then
+180 s, before trying again, and stops after three such launches in a row. A CS2 that Steam
+started late, after a launch it ignored, is closed before the next launch. **When CS2 updates
+during a plan** (a new build in a run's `result.json`), the run is labelled `Not counted: CS2
+updated during the plan …` and the plan stops: runs on two builds don't compare.
 
 **In the captures list.** The baseline's runs are one bundle labelled *Your settings* (*Your
 settings, with Anti-aliasing 2X MSAA* with baseline values, or the Name you gave) and made the
@@ -266,12 +278,34 @@ the frametrace-cs2 skill read them like hand-made runs. All runs are tagged
 **At the end** (also after Stop) the file is put back, and each test gets one line against the
 baseline runs either side of its runs: the mean change in average FPS, 1% low and PC latency,
 the range over its runs, and *within noise* (under Compare's bands: 1% average, 3% lows and
-latency) or *runs disagree*:
+latency) or *runs disagree*. From the dev PC's first plan (2026-12-03, Mirage v3, 3 runs each,
+blocks of 3 in one launch, the baseline MSAA None, Shadows Medium, Textures Low, Filtering 4X):
 
-    Against the baseline, either side of each run (noise: average 1%, lows and latency 3%):
-    Multisampling Anti-Aliasing Mode None → 2X MSAA, 5 runs: average -1.3% (-2.2 to -0.6), 1% low +0.1% (-1.3 to +0.9) within noise, PC latency +4.3% (+3.3 to +5.7)
+    Against the baseline, either side of each run at the same place in its launch (noise: average 1%, lows and latency 3%):
+    Multisampling Anti-Aliasing Mode None → CMAA2, 3 runs: average +0.0% (-0.3 to +0.4) within noise, 1% low +0.5% (-0.1 to +1.1) within noise, PC latency +2.7% (+1.1 to +5.4) within noise
+    Global Shadow Quality Medium → High, 3 runs: average -1.2% (-2.0 to -0.7), 1% low +1.1% (-1.2 to +2.6) within noise, PC latency +0.5% (-1.7 to +3.0) within noise
+    Texture Filtering Mode Anisotropic 4X → Bilinear, 3 runs: average +1.4% (+0.6 to +1.9), 1% low +3.2% (+1.8 to +4.7), PC latency -2.3% (-4.2 to -1.2) within noise
+    Ambient Occlusion Disabled → Medium, 3 runs: average -1.1% (-1.6 to -0.8), 1% low -1.3% (-2.3 to -0.7) within noise, PC latency +0.8% (-1.1 to +3.6) within noise
 
-(The dev PC's first queue, 2026-12-03, Mirage v2.)
+(Texture detail Low → Medium -0.3%, Particle detail Low → Medium +0.1% and Parallax occlusion
+Disabled → Enabled -0.1% were within noise.)
+
+**The plan's record.** `captures\plans\<start> <name>.md`, written again after every launch:
+the plan, a row per run (its folder, setup, place in its launch, average, 1% low, PC latency,
+hitch time), the cost lines, how it ended, and every line the run said. A plan that ran while
+you were away, or stopped, or crashed, can be read there afterwards; the window shows only the
+last 14 lines. The captures list ignores the folder.
+
+### Unattended plans
+
+- Windows doesn't sleep or turn the display off while the plan runs (frametrace PR #64), but a
+  screen saver or a lock on idle still comes and takes CS2 out of the front: those runs are
+  thrown away. Turn them off for the day.
+- Notifications and other windows that take the front do the same: Do Not Disturb on, and
+  close the Grok Bot window (it draws ~224 frames/s).
+- Steam updating CS2 mid-plan stops it (above). Steam's *Downloads › Only auto-update games
+  between* can keep updates to the night.
+- A run's folder is ~18 MB (PresentMon's CSV): 200 runs need ~3.6 GB free.
 
 ### Capture planner: first runs (dev PC)
 
@@ -279,8 +313,11 @@ latency) or *runs disagree*:
       the plan sits under it with Start beside it, and it changes as you pick values.
 - [ ] Ticking several test values: the menu opens again after each tick; a click outside
       closes it.
-- [ ] Blocks with *Reload map* and a warm-up run: `Warm-up run done (not recorded).` once per
-      launch, then the block's runs; the plan's minutes against the clock.
+- [x] Blocks with *Reload map*: 33 runs in 11 launches in 64.6 min against 65 planned
+      (2026-12-03, 0.5.0).
+- [ ] A warm-up run: `Warm-up run done (not recorded).` once per launch, then the block's runs.
+- [ ] The plan's record in `captures\plans\` after a plan, and after a Stop.
+- [ ] A plan longer than the PC's sleep timer runs through with frametrace PR #64.
 - [ ] A baseline value of its own (Shader detail High, say): the baseline's runs show it in
       their settings, and the file is back as it was at the end.
 - [ ] Steam Cloud doesn't put an older `cs2_video.txt` back between launches (no run labelled

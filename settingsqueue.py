@@ -26,6 +26,7 @@ as their mean. A plan stopped early still has every test measured in the runs it
 from __future__ import annotations
 
 import statistics
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -72,16 +73,38 @@ def _mean_at(saved: list[Saved], group: list[int], key: str) -> tuple[float, flo
     return statistics.fmean(i for i, _ in found), statistics.fmean(v for _, v in found)
 
 
+def _same_place(saved: list[Saved], j: int, way: int) -> int | None:
+    """The nearest A run before (way -1) or after (way 1) run j at the same place in its CS2
+    launch (the first run after the launch, the second, ...)."""
+    loop = saved[j].done.loop
+    i = j + way
+    while 0 <= i < len(saved):
+        if saved[i].setup.is_base and saved[i].done.loop == loop:
+            return i
+        i += way
+    return None
+
+
 def reference(saved: list[Saved], j: int, key: str) -> float | None:
-    """The A runs' number at B run j's place: the A runs before and after it (a block of them
-    counts as its mean at its middle), each weighted by how near it is, so a steady drift
-    cancels; one side if the other is missing."""
-    a = _mean_at(saved, _a_group(saved, j, -1), key)
-    b = _mean_at(saved, _a_group(saved, j, 1), key)
-    if a and b:
+    """The A runs' number at B run j's place, from the A runs before and after it, each weighted
+    by how near it is, so a steady drift cancels.
+
+    Runs in one launch differ by their place in it: on the dev PC (2026-12-03, 11 launches of 3
+    runs) the first was 0.9% faster than its launch's mean, the second 0.25% and the third
+    0.65% slower, every launch. So j is measured against the A runs at the same place in their
+    launches; where there are none on either side, against the A runs in a row nearest it (a
+    block counts as its mean at its middle); one side if the other is missing."""
+    ia, ib = _same_place(saved, j, -1), _same_place(saved, j, 1)
+    if ia is not None or ib is not None:
+        a = (ia, _stat(saved[ia].done, key)) if ia is not None else None
+        b = (ib, _stat(saved[ib].done, key)) if ib is not None else None
+    else:
+        a = _mean_at(saved, _a_group(saved, j, -1), key)
+        b = _mean_at(saved, _a_group(saved, j, 1), key)
+    if a and b and a[1] and b[1]:
         (ia, va), (ib, vb) = a, b
         return va + (vb - va) * (j - ia) / (ib - ia)
-    return (a or b or (None, None))[1]
+    return next((v for _, v in (a, b) if v), None) if (a or b) else None
 
 
 def read_from(result: dict) -> str | None:
@@ -184,8 +207,8 @@ def costs(saved: list[Saved], tests: list[planner.Setup]) -> list[str]:
         runs = f"{n} run{'s' if n > 1 else ''}"
         lines.append(f"{t.label}, {runs}: " + ", ".join(parts))
     if lines:
-        lines.insert(0, "Against the baseline, either side of each run (noise: average 1%, "
-                        "lows and latency 3%):")  # fmt: skip
+        lines.insert(0, "Against the baseline, either side of each run at the same place in "
+                        "its launch (noise: average 1%, lows and latency 3%):")  # fmt: skip
     return lines
 
 
@@ -194,6 +217,68 @@ class Outcome:
     saved: list[Saved]
     total: int
     restored: bool
+
+
+LAUNCH_WAITS = (60, 180)  # seconds before trying again after Steam didn't start CS2
+
+
+class Journal:
+    """The plan's record in the captures folder (plans/<start> <name>.md), written again after
+    every launch: the plan, each run with its numbers, the costs, and every line the run said,
+    so a plan that ran unattended (or stopped, or crashed) can be read afterwards."""
+
+    def __init__(self, host, cp: planner.Plan, title: str):
+        self.host = host
+        self.cp = cp
+        root = getattr(host, "captures_root", None)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        name = "".join(c for c in title if c.isalnum() or c in " -_.,").strip()[:60]
+        self.path = Path(root) / "plans" / f"{stamp} {name}.md" if root else None
+        self.started = time.strftime("%Y-%m-%d %H:%M")
+        self.title = title
+        self.lines: list[str] = []
+        self.costs: list[str] = []
+        self.said = host.say
+        host.say = self.say  # everything the run says goes in the record too
+
+    def say(self, text: str) -> None:
+        self.lines.append(f"{time.strftime('%H:%M:%S')}  {text}")
+        self.said(text)
+
+    def write(self, saved: list[Saved], end: str = "") -> None:
+        if self.path is None:
+            return
+        cp = self.cp
+        out = [f"# Capture plan: {self.title}", "",
+               f"Started {self.started}. Auto CS2 Benchmark's Capture planner.", "",
+               "## Plan", ""]  # fmt: skip
+        out += [f"- {line}" for line in cp.lines()]
+        out += ["", "## Runs", "",
+                "| # | Run | Setup | Place in launch | Average FPS | 1% low | PC latency | Hitch time |",
+                "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+        for s in saved:
+            st = s.done.result.get("analysis", {}).get("stats", {})
+            lat = s.done.result.get("analysis", {}).get("display", {}).get("pc_latency_ms")
+            out.append(
+                f"| {s.n} | {s.done.folder.name} | {s.setup.short} | {s.done.loop} | "
+                f"{st.get('avg_fps', 0):.1f} | {st.get('p1_fps', 0):.1f} | "
+                f"{f'{lat:.2f} ms' if lat else '–'} | {st.get('spike_time_pct', 0):.2f}% |"
+            )
+        if self.costs:
+            out += ["", "## Against the baseline", ""] + [f"- {c}" for c in self.costs]
+        if end:
+            out += ["", f"**{end}**"]
+        out += ["", "## Log", "", "```"] + self.lines + ["```", ""]
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text("\n".join(out), encoding="utf-8")
+            tmp.replace(self.path)
+        except OSError:
+            self.path = None  # a record that can't be written never stops the plan
+
+    def close(self) -> None:
+        self.host.say = self.said
 
 
 def run_queue(host, plan: runner.Plan, settings: list[video.Setting], rounds: int) -> Outcome:
@@ -216,6 +301,14 @@ def run_plan(host, plan: runner.Plan, opts: planner.Options) -> Outcome:
     original = path.read_bytes()
     pairs = video.read(original.decode("utf-8", errors="replace"))
     cp = planner.build(pairs, opts)
+    journal = Journal(host, cp, opts.label or cp.base.label)
+    try:
+        return _run(host, plan, cp, journal, path, accounts, original, pairs, log_path)
+    finally:
+        journal.close()
+
+
+def _run(host, plan, cp, journal, path, accounts, original, pairs, log_path) -> Outcome:
     for note in cp.notes:
         host.say(note)
     if not cp.runnable:
@@ -238,14 +331,19 @@ def run_plan(host, plan: runner.Plan, opts: planner.Options) -> Outcome:
     todo = list(cp.launches)
     n = 1  # the next run's place in the plan
     stop = False
+    build = None  # CS2's build on the plan's first run
+    if journal.path:
+        host.say(f"The plan's record: {journal.path}")
     try:
         while todo and not stop:
             host.check()
             launch = todo[0]
             setup = launch.setup
-            if host.running(runner.EXE):
-                raise runner.Stuck("CS2 is running: the plan changes settings only while it's "
-                                   "closed.")  # fmt: skip
+            if host.running(runner.EXE):  # Steam started it late, after a launch it ignored
+                host.say("CS2 is running before the launch: closing it first.")
+                if not host.close(runner.EXE, plan.close_timeout_s):
+                    raise runner.Stuck("CS2 is running and didn't close: the plan changes "
+                                       "settings only while it's closed.")  # fmt: skip
             if cp.touches_file:
                 put_back(host, path, original)
                 if setup.writes:
@@ -259,6 +357,15 @@ def run_plan(host, plan: runner.Plan, opts: planner.Options) -> Outcome:
             done, error = runner.record_launch(host, lplan, log_path, n, launch.runs)
             for d in done:
                 problem = kept(d.result, setup.expect)
+                now = (d.result.get("game") or {}).get("build")
+                build = build or now
+                if not problem and now and now != build:
+                    problem = f"CS2 updated during the plan (build {build} → {now})"
+                    host.save_user([d.folder], label=f"Not counted: {problem}")
+                    host.say(f"Run {n}: {problem}. Runs on two builds don't compare, so the plan "
+                             "stops here; start it again for a new baseline.")  # fmt: skip
+                    stop = True
+                    break
                 if problem:
                     host.save_user([d.folder], label=f"Not counted: {problem}")
                     if problem.startswith("Frametrace read"):
@@ -281,6 +388,7 @@ def run_plan(host, plan: runner.Plan, opts: planner.Options) -> Outcome:
                 organize(host, saved, setup)
                 host.say(f"Run {n}: {runner.line(d.result)}")
                 n += 1
+            journal.write(saved)
             if stop:
                 break
             left = launch.runs - len(done)
@@ -296,7 +404,8 @@ def run_plan(host, plan: runner.Plan, opts: planner.Options) -> Outcome:
                 host.say(f"Run {n} failed: {error}")
                 if isinstance(error, runner.Stop):
                     break
-                if failures >= plan.max_failures:
+                steam = isinstance(error, runner.LaunchFailed)
+                if failures >= plan.max_failures + (1 if steam else 0):
                     host.say(f"Stopping after {failures} failed runs in a row.")
                     break
                 if retries <= 0:
@@ -304,6 +413,10 @@ def run_plan(host, plan: runner.Plan, opts: planner.Options) -> Outcome:
                     break
                 retries -= 1
                 todo[0] = replace(launch, runs=left)
+                if steam:  # Steam busy or updating CS2: give it time
+                    wait = LAUNCH_WAITS[min(failures, len(LAUNCH_WAITS)) - 1]
+                    host.say(f"Waiting {wait} s for Steam before trying again.")
+                    host.sleep(wait)
             if todo:
                 host.sleep(plan.cooldown_s)
     finally:
@@ -318,9 +431,16 @@ def run_plan(host, plan: runner.Plan, opts: planner.Options) -> Outcome:
             else:
                 host.say(f"{video.FILE} couldn't be put back yet: Frametrace tries again before "
                          "its next run.")  # fmt: skip
-        for text in costs(saved, cp.tests):
+        journal.costs = costs(saved, cp.tests)
+        for text in journal.costs:
             host.say(text)
         if not cp.tests and len(saved) > 1:
             for text in runner.spread([s.done for s in saved]):
                 host.say(text)
+        end = f"{len(saved)} of {total} runs saved" + (
+            f"; {video.FILE} is back as it was." if cp.touches_file and restored else "."
+        )
+        journal.write(saved, end)
+        if journal.path:
+            host.say(f"The plan's record: {journal.path}")
     return Outcome(saved, total, restored)

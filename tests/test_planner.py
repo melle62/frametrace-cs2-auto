@@ -21,8 +21,8 @@ def test_rounds_share_the_baseline_runs_a_launch_each():
     assert p.runs == len(p.launches) == 7
     assert [t.label for t in p.tests] == ["Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA",
                                           "Global Shadow Quality High → Medium"]  # fmt: skip
-    assert p.seconds == 7 * (planner.LAUNCH_S + planner.RUN_S)  # 135 s a run, as measured
-    assert p.summary() == "7 runs in 7 CS2 launches, about 16 min"
+    assert p.seconds == 7 * (planner.LAUNCH_S + planner.RUN_S)  # 143 s a run, as measured
+    assert p.summary() == "7 runs in 7 CS2 launches, about 17 min"
 
 
 def test_blocks_restart_or_reload_between_a_setup_s_runs():
@@ -32,11 +32,12 @@ def test_blocks_restart_or_reload_between_a_setup_s_runs():
     reload = build(runs=3, order="blocks", repeats="reload", tests={"--aa": ["2", "8"]})
     assert reload.order_line() == "A×3 B1×3 B2×3 | A×3"
     assert len(reload.launches) == 4 and reload.runs == 12
-    one = planner.LAUNCH_S + 3 * planner.RUN_S + 2 * planner.RELOAD_S
+    one = planner.LAUNCH_S + 3 * planner.RUN_S
     assert reload.seconds == 4 * one
+    assert one == 355  # 11 launches of 3 took 64.6 min on the dev PC (2026-12-03): 65.1 here
     warm = build(runs=3, order="blocks", repeats="reload", warmup=True, tests={"--aa": ["2"]})
     assert all(launch.warmup for launch in warm.launches)
-    assert warm.seconds == 3 * (one + planner.RUN_S + planner.RELOAD_S)
+    assert warm.seconds == 3 * (one + planner.RUN_S)
     assert "each launch after a warm-up run" in warm.summary()
     capped = build(runs=3, order="blocks", repeats="reload", per_launch=2, tests={"--aa": ["2"]})
     assert [launch.runs for launch in capped.launches] == [2, 1, 2, 1, 2, 1]
@@ -107,7 +108,7 @@ def test_the_window_s_preview_reads_the_user_s_file(tmp_path):
         "B1: Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA",
         "B2: Global Shadow Quality High → Medium",
         "Order: A B1 B2 | A B2 B1 | A",
-        "7 runs in 7 CS2 launches, about 16 min.",
+        "7 runs in 7 CS2 launches, about 17 min.",
     ]
     assert ext.preview(Look(_steam(tmp_path / "b")), []) == [
         "Baseline (A): your settings", "3 runs in 3 CS2 launches, about 7 min."]  # fmt: skip
@@ -122,3 +123,12 @@ def test_the_preview_without_a_file_or_with_wrong_options(tmp_path):
     assert ext.preview(Look(None), ["--nope"]) == [
         "These options don't parse: see python -m frametrace ext run cs2-auto --help."
     ]
+
+
+def test_long_plans_say_hours_and_their_disk():
+    p = build(runs=5, order="blocks", repeats="reload",
+              tests={s.arg: ["step"] for s in video.SETTINGS})  # fmt: skip
+    assert len(p.tests) == 10  # parallax isn't in this file
+    assert p.runs == 5 * (10 + 5)  # a baseline block first, after every 3 tests and at the end
+    assert p.summary() == "75 runs in 15 CS2 launches, about 2 h 22 min"
+    assert p.lines()[-1 - len(p.notes)].endswith("(about 1.4 GB of captures).")

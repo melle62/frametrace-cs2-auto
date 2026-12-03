@@ -55,6 +55,10 @@ class Stop(RunFailed):
     """No further run would go differently: the queue stops."""
 
 
+class LaunchFailed(RunFailed):
+    """Steam didn't start CS2: busy, updating it, or signed out. Worth a longer wait."""
+
+
 class Stuck(Stop):
     """CS2 won't close: no further run can start."""
 
@@ -431,7 +435,7 @@ def launch(host, plan: Plan) -> None:
     host.say("Steam didn't start CS2: asking again.")
     host.steam_launch(APP_ID, plan.launch_args())
     if not started(host, plan):
-        raise RunFailed("Steam didn't start CS2, twice. Is Steam running and signed in?")
+        raise LaunchFailed("Steam didn't start CS2, twice. Is Steam running and signed in?")
 
 
 def ready(host) -> Path:
