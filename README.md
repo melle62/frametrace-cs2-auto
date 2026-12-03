@@ -91,7 +91,8 @@ are 1% for the average and 3% for 1% lows, so a map that repeats well stays insi
    that comes right after CS2 closed), Frametrace asks Steam once more.
 2. The map loads and CS2 starts its profiler (`[VProf] VProfLite started.`): Frametrace starts
    PresentMon. Then the map starts itself; `FRAMETRACE map=frametrace_mirage version=2
-   event=ready` is the camera taking over, 14 s before anything is measured.
+   event=ready` is the camera taking over, 4.5 s before the start marker in version 3 (14 s in
+   versions 1 and 2).
 3. `event=start`, each `section=<n> ... event=start` / `event=end`, then `event=end`: each line
    is stamped on the counter PresentMon stamps frames with, so the cut is exact.
 4. Version 2 loads itself again at `event=end`. As the map unloads CS2 prints its VProf report
@@ -117,7 +118,7 @@ first run after a launch is marked, and the summary compares it with the later r
 
 Leave CS2 in front while it measures: in the background CS2 slows itself down (to about 40 FPS),
 so the run would measure that. CS2 is started by Steam, so Windows opens it behind the window you
-were in (Frametrace, or the terminal). At "ready", 14 s before the measuring starts, Frametrace
+were in (Frametrace, or the terminal). At "ready", before the measuring starts, Frametrace
 brings CS2 to the front (`Host.focus`, frametrace PR #57): it restores CS2's window if
 minimized and activates it, as a click in the taskbar does. Nothing is sent to CS2: no key press, no message. Each run that needed it says
 `CS2 brought to the front (… was in front).` If that doesn't work (or the Frametrace is older),

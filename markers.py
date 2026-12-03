@@ -10,8 +10,9 @@ anywhere; development builds also print FRAMETRACE_DEV lines, which don't match.
     FRAMETRACE section=1 event=end
     FRAMETRACE map=frametrace_mirage version=1 event=end       the measured run ends
 
-"ready" comes 14 s before "start" (a 9 s title flyover, then 5 s of movement), which is time
-enough to start PresentMon before anything is measured.
+"ready" comes 4.5 s before "start" in version 3 (the title card on a still frame, then 2 s of
+shot 1); 14 s in versions 1 and 2 (a 9 s title flyover, then 5 s of movement). PresentMon
+records from the map load, so neither is needed for the recording.
 """
 
 from __future__ import annotations
