@@ -20,8 +20,8 @@ Start it and walk away.
 
 Launches CS2 through Steam with two launch options for that start only (`-condebug`, which
 makes CS2 write `game\csgo\console.log`, and `+map_workshop <id> frametrace_mirage`), reads `console.log`,
-checks which program's window is in front while it measures, and closes the game window when a
-run ends. With settings ticked it also backs up `cs2_video.txt` (Steam
+brings CS2's window to the front when the map is ready (as a click on it in the taskbar does),
+checks that it stays in front while it measures, and closes the game window when a run ends. With settings ticked it also backs up `cs2_video.txt` (Steam
 `userdata\<account>\730\local\cfg\`), changes one setting in it while CS2 is closed, and puts it
 back exactly as it was: before each run on your settings, at the end, and, if the queue never
 ended (a crash, a power cut), before Frametrace's next run. Without ticks it changes no settings
@@ -115,8 +115,12 @@ says `CS2's own count`, and the result lines add `VProf … PresentMon … over 
 first run after a launch is marked, and the summary compares it with the later runs.
 
 Leave CS2 in front while it measures: in the background CS2 slows itself down (to about 40 FPS),
-so the run would measure that. At "ready" it tells you when another window is in front, and you
-have until the measuring starts to click into CS2.
+so the run would measure that. CS2 is started by Steam, so Windows opens it behind the window you
+were in (Frametrace, or the terminal). At "ready", 14 s before the measuring starts, Frametrace
+brings CS2 to the front (`Host.focus`, frametrace PR #57): it restores CS2's window if
+minimized and activates it, as a click in the taskbar does. Nothing is sent to CS2: no key press, no message. Each run that needed it says
+`CS2 brought to the front (… was in front).` If that doesn't work (or the Frametrace is older),
+it tells you to click into CS2 before the measuring starts.
 
 A run fails, and is thrown away, if the map doesn't reach "ready" within 5 min, a marker is
 more than 2 min late, CS2 closes during the run, or CS2 isn't the window in front at any check
@@ -227,6 +231,8 @@ over its runs, and *within noise* (under Compare's bands: 1% average, 3% lows an
 - [ ] `r_low_latency` is in `cs2_video.txt` (Reflex is otherwise left out), and Ambient
       Occlusion Medium is `2` in CS2's menu.
 - [ ] Stop mid-queue: CS2 closes, the file is back, the lines so far are printed.
+- [ ] CS2 comes to the front on its own at every launch (0.4.1): `CS2 brought to the front`,
+      no click needed, also with the Frametrace window or a terminal in front.
 
 ## Develop
 

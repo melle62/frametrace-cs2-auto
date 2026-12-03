@@ -67,6 +67,25 @@ def in_front(host) -> str | None:
     return front if front and front.lower() != EXE else None
 
 
+FOCUS_TRIES = 3
+
+
+def to_front(host) -> str | None:
+    """Bring CS2's window to the front when another window is: CS2 is started by Steam, so
+    Windows opens it behind the window you were in (dev PC, 2026-12-02). Frametrace activates
+    it as a click in the taskbar would, nothing sent to CS2 (Host.focus). Returns the program
+    still in front, or None when CS2 is; a Frametrace without focus() leaves it to the user."""
+    front = in_front(host)
+    focus = getattr(host, "focus", None)
+    tries = 0
+    while front and focus and tries < FOCUS_TRIES:
+        tries += 1
+        focus(EXE)
+        host.sleep(0.2)
+        front = in_front(host)
+    return front
+
+
 @dataclass
 class Plan:
     workshop_id: str
@@ -323,8 +342,11 @@ def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], 
                 )
             version = ready.version or 0
             begin()  # no profiler line before "ready": record from here
-            front = in_front(host)
-            if front:
+            was = in_front(host)
+            front = to_front(host)
+            if was and not front:
+                host.say(f"CS2 brought to the front ({was} was in front).")
+            elif front:
                 host.say(f"CS2 isn't the window in front ({front} is): click into CS2 before "
                          "the measuring starts, or this run is thrown away.")  # fmt: skip
             start = watch.next(lambda m: m.is_map("start"), plan.start_timeout_s, "start marker")
