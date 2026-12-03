@@ -521,3 +521,37 @@ def test_when_focus_doesn_t_work_the_user_is_asked_to_click(tmp_path):
     assert len(done) == 1 and host.captures[0].discarded  # as before focus existed
     assert host.focused == ["cs2.exe"] * runner.FOCUS_TRIES
     assert host.said[1].startswith("CS2 isn't the window in front (Frametrace.exe is): click")
+
+
+class DeafSteam(FakeHost):
+    """Steam ignores the first `ignored` launches (CS2 had only just closed)."""
+
+    def __init__(self, *a, ignored=1, **kw):
+        super().__init__(*a, **kw)
+        self.ignored = ignored
+
+    def steam_launch(self, appid, args):
+        if self.ignored:
+            self.ignored -= 1
+            self.launches.append(args)
+            return
+        super().steam_launch(appid, args)
+
+
+def test_a_launch_steam_ignores_is_asked_again(tmp_path):
+    """With a 3 s cooldown (15 s until 2026-12-03), Steam may not have seen CS2 close yet."""
+    host = DeafSteam(tmp_path, [script()])
+    done = runner.run_all(host, plan(runs=1))
+    assert len(done) == 1 and len(host.launches) == 2
+    assert "Steam didn't start CS2: asking again." in host.said
+
+
+def test_steam_ignoring_two_launches_fails_the_run_quickly(tmp_path):
+    host = DeafSteam(tmp_path, [script()], ignored=4)
+    done = runner.run_all(host, plan(runs=1))
+    assert done == [] and len(host.launches) == 4  # tried again once, as any failed run
+    assert any("Steam didn't start CS2, twice" in s for s in host.said)
+
+
+def test_the_cooldown_between_launches_is_three_seconds():
+    assert runner.Plan(workshop_id="1").cooldown_s == 3

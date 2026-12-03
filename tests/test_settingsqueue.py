@@ -182,45 +182,56 @@ def test_find_takes_the_account_that_played_last(tmp_path):
     assert video.find(tmp_path) == (new, 2)
 
 
-def test_the_queue_alternates_runs_binds_them_and_puts_the_file_back(tmp_path):
-    host = QueueHost(tmp_path, [script()] * 9)
+def test_the_queue_shares_baseline_runs_binds_them_and_puts_the_file_back(tmp_path):
+    host = QueueHost(tmp_path, [script()] * 7)
     ticked = [BY_ARG["--aa"], BY_ARG["--shadows"]]
     out = settingsqueue.run_queue(host, plan(per_launch=1), ticked, 2)
-    assert out.total == 9 and len(out.saved) == 9 and out.restored
+    assert out.total == 7 and len(out.saved) == 7 and out.restored  # 9 with an A per setting
     assert host.video.read_bytes() == VIDEO.encode()  # exactly as it was, CRLF and all
     assert host.real.restore() == []  # nothing left in Frametrace's journal
     ran = [(r["msaa_samples"], r["videocfg_shadow_quality"]) for r in host.ran_with]
     a, msaa, shadows = ("4", "2"), ("2", "2"), ("4", "1")
-    assert ran == [a, msaa, a, shadows, a, msaa, a, shadows, a]
+    assert ran == [a, msaa, shadows, a, shadows, msaa, a]  # round 2 starts with the other one
     assert all(r["videocfg_dynamic_shadows"] == "1" for r in host.ran_with)  # untouched
-    assert len(host.launches) == 9  # one CS2 launch per run
+    assert len(host.launches) == 7  # one CS2 launch per run
 
-    names = [Path(f"20261202-22{i:02d}00-cs2").name for i in range(9)]
+    names = [Path(f"20261202-22{i:02d}00-cs2").name for i in range(7)]
     fields = host.user_fields()
     base = names[0]
-    a_runs = [names[i] for i in (0, 2, 4, 6, 8)]
-    for n in a_runs:
+    for n in (names[0], names[3], names[6]):
         assert fields[n] == {"benchmark": "Frametrace Mirage v1", "bundle": base,
                              "label": "Your settings", "baseline": base}  # fmt: skip
     for n in (names[1], names[5]):
         assert fields[n]["label"] == "Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA"
         assert fields[n]["bundle"] == names[1] and fields[n]["baseline"] == base
-    for n in (names[3], names[7]):
+    for n in (names[2], names[4]):
         assert fields[n]["label"] == "Global Shadow Quality High → Medium"
-        assert fields[n]["bundle"] == names[3] and fields[n]["baseline"] == base
+        assert fields[n]["bundle"] == names[2] and fields[n]["baseline"] == base
 
     said = host.said
-    assert said[0].startswith("Settings queue: 2 settings, 2 runs each, each after a run on "
-                              "your settings: 9 runs, about 22 min.")  # fmt: skip
-    assert "Run 2 of 9: Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA." in said
-    assert "Run 1 of 9: your settings." in said
+    assert said[0].startswith("Settings queue: 2 settings, 2 runs each, with runs on your "
+                              "settings between them: 7 runs, about 17 min.")  # fmt: skip
+    assert "Run 2 of 7: Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA." in said
+    assert "Run 1 of 7: your settings." in said
     end = said[said.index("cs2_video.txt is back as it was.") :]
-    assert end[1].startswith("Against your settings, beside each run")
-    # the drift (1 FPS a launch) cancels against the runs on either side: exactly +5.0% and +2.0%
+    assert end[1].startswith("Against your settings, either side of each run")
+    # the drift (1 FPS a launch) cancels against the A runs either side, weighted by distance,
+    # also for a run two places from one of them: exactly +5.0% and +2.0%
     assert end[2] == ("Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA, 2 runs: average "
                       "+5.0% (+5.0 to +5.0), 1% low +0.0% (+0.0 to +0.0) within noise, "
                       "PC latency -4.0% (-4.0 to -4.0)")  # fmt: skip
-    assert end[3].startswith("Global Shadow Quality High → Medium, 2 runs: average +2.0%")
+    assert end[3].startswith("Global Shadow Quality High → Medium, 2 runs: average +2.0% "
+                             "(+2.0 to +2.0)")  # fmt: skip
+
+
+def test_the_order_puts_at_most_three_settings_between_baseline_runs():
+    tests = list("abcdefg")  # seven settings, as Test objects would be
+    order = settingsqueue.steps(tests, 2)
+    text = "".join(t or "A" for t in order)
+    assert text == "AabcAdefAgAbcdAefgAaA"  # round 2 starts with b
+    gaps = [len(g) for g in text.split("A")[1:-1]]
+    assert max(gaps) == settingsqueue.BETWEEN and len(order) == 21  # 29 with an A per setting
+    assert "".join(t or "A" for t in settingsqueue.steps(["x"], 3)) == "AxAxAxA"  # as before
 
 
 def test_the_extension_runs_the_queue_from_its_checkboxes(tmp_path):

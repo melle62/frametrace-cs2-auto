@@ -97,7 +97,10 @@ class Plan:
     report_timeout_s: float = 20  # "end" to CS2's report (it prints as the map unloads)
     next_timeout_s: float = 90  # "end" to the next run's "ready" when the map reloads (~10 s)
     close_timeout_s: float = 90
-    cooldown_s: float = 15  # between two launches
+    # between two launches: 15 s until 2026-12-03, when a run took 157 s; Steam ignoring a launch
+    # that comes too soon is caught by the launch check instead
+    cooldown_s: float = 3
+    launch_check_s: float = 20  # Steam's launch to CS2's process; then it's asked once more
     per_launch: int | None = None  # runs per CS2 launch with a map that repeats (None: all)
     label: str | None = None
     bundle: bool = True
@@ -324,7 +327,7 @@ def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], 
             cap = _start(host)
 
     watch.on_vprof_start = begin
-    host.steam_launch(APP_ID, plan.launch_args())
+    launch(host, plan)
     try:
         recorded = 0
         loop = 0
@@ -389,6 +392,29 @@ def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], 
             raise Stuck(
                 f"CS2 didn't close within {plan.close_timeout_s:.0f} s. Close it, then run again."
             )
+
+
+def started(host, plan: Plan) -> bool:
+    """CS2's process appeared within plan.launch_check_s of the launch."""
+    waited = 0.0
+    while not host.running(EXE):
+        if waited >= plan.launch_check_s:
+            return False
+        host.sleep(0.5)
+        waited += 0.5
+    return True
+
+
+def launch(host, plan: Plan) -> None:
+    """Start CS2 through Steam. Steam can ignore a launch that comes right after CS2 closed (it
+    hasn't seen it go yet), so a launch CS2 doesn't follow is asked once more."""
+    host.steam_launch(APP_ID, plan.launch_args())
+    if started(host, plan):
+        return
+    host.say("Steam didn't start CS2: asking again.")
+    host.steam_launch(APP_ID, plan.launch_args())
+    if not started(host, plan):
+        raise RunFailed("Steam didn't start CS2, twice. Is Steam running and signed in?")
 
 
 def ready(host) -> Path:

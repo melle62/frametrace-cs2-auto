@@ -43,7 +43,7 @@ def run(host, argv: list[str]) -> int:
         help="launch CS2 again after this many runs (default: all runs in one launch)",
     )
     ap.add_argument(
-        "--cooldown", type=float, default=15, help="seconds between two launches of CS2 (15)"
+        "--cooldown", type=float, default=3, help="seconds between two launches of CS2 (3)"
     )
     tests = ap.add_argument_group(
         "settings to test",

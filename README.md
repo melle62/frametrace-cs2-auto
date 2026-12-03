@@ -8,9 +8,9 @@ each run it keeps CS2's own performance report (VProf) next to PresentMon over t
 The runs land in the captures list as one bundle.
 
 Tick settings in its panel and it becomes a **settings queue** instead: each ticked CS2 setting
-moved one step from your own value, every run of it right after a run on your own settings
-(A B A B …), each run a CS2 launch of its own. Your runs become the baseline, each setting's
-runs a bundle bound to it, and the queue prints what each setting costs against yours.
+moved one step from your own value, with runs on your own settings between them (A B1 B2 B3 A
+…), each run a CS2 launch of its own. Your runs become the baseline, each setting's runs a bundle
+bound to it, and the queue prints what each setting costs against yours.
 
 Version 2 of the map repeats itself, so CS2 launches once for all the runs: about 2 min a run
 after the first load. With version 1 CS2 launches fresh for each run (about 2.5 min a run).
@@ -71,7 +71,7 @@ python -m frametrace ext run cs2-auto --help
 | `--label TEXT` | a name for the bundle in the captures list |
 | `--no-bundle` | leave the runs as separate rows |
 | `--runs-per-launch N` | close and launch CS2 again after N runs (default: all runs in one launch). With 1, every run is a fresh launch and still has its VProf report |
-| `--cooldown S` | seconds between two launches of CS2 (15) |
+| `--cooldown S` | seconds between two launches of CS2 (3; 15 until 0.4.3) |
 | `--aa` `--shadows` `--textures` `--filtering` `--shaders` `--particles` `--ao` `--hdr` `--parallax` `--fsr` `--reflex` | the settings queue: test these settings (below) |
 
 CS2 must be closed when you start. Ctrl+C stops: the run in progress is thrown away and CS2 is
@@ -87,7 +87,8 @@ are 1% for the average and 3% for 1% lows, so a map that repeats well stays insi
 
 1. Follow `console.log` from its current end (on a thread of its own, so every line is stamped
    when CS2 writes it), then `steam -applaunch 730 -condebug +map_workshop 3849621772
-   frametrace_mirage`.
+   frametrace_mirage`. If CS2's process doesn't appear within 20 s (Steam can ignore a launch
+   that comes right after CS2 closed), Frametrace asks Steam once more.
 2. The map loads and CS2 starts its profiler (`[VProf] VProfLite started.`): Frametrace starts
    PresentMon. Then the map starts itself; `FRAMETRACE map=frametrace_mirage version=2
    event=ready` is the camera taking over, 14 s before anything is measured.
@@ -168,15 +169,17 @@ front needs `Host.foreground()`; without it, it runs without that check.
 
 ## The settings queue
 
-Tick one or more settings and Start. With 2 settings and Runs at 3:
+Tick one or more settings and Start. With 3 settings and Runs at 3:
 
-    A B1 A B2 | A B1 A B2 | A B1 A B2 | A        13 runs, one CS2 launch each
+    A B1 B2 B3 | A B2 B3 B1 | A B3 B1 B2 | A        13 runs, one CS2 launch each
 
 A is your own `cs2_video.txt`, exactly as it was. B is that file with one setting moved one
-step. Baseline and setting alternate run by run because the dev PC's level drifts about 1% in
-12 minutes (2026-12-02): a drift then hits both sides, and each B run is measured against the
-two A runs beside it, which cancels a steady drift. Rounds mean a queue stopped early still has
-every ticked setting measured. Expect about 2.5 minutes a run.
+step. The settings share the runs on your settings: at most 3 settings run between two of them
+(until 0.4.3 each setting had one of its own: 19 runs for the same queue). The dev PC's level
+drifts about 1% in 12 minutes (2026-12-02), so each B run is measured against the A run before
+and the A run after it, each weighted by how near it is: a steady drift cancels. Each round
+starts with the next setting, and a queue stopped early still has every ticked setting measured
+in the rounds it finished. Expect about 2.4 minutes a run.
 
 **Which step.** One step cheaper than your value; if yours is already the cheapest the queue
 allows, one step up. One config key changes per test, so every pair counts as a one-change
@@ -217,12 +220,14 @@ for your goal, and Compare and the frametrace-cs2 skill read them like hand-made
 are tagged `Frametrace Mirage v2`.
 
 **At the end** (also after Stop) the file is put back, and each setting gets one line against
-the A runs beside its runs: the mean change in average FPS, 1% low and PC latency, the range
+the A runs either side of its runs: the mean change in average FPS, 1% low and PC latency, the range
 over its runs, and *within noise* (under Compare's bands: 1% average, 3% lows and latency) or
 *runs disagree*:
 
-    Against your settings, beside each run (noise: average 1%, lows and latency 3%):
-    Multisampling Anti-Aliasing Mode 4X MSAA → 2X MSAA, 3 runs: average +4.9% (+4.6 to +5.3), 1% low +1.2% (-0.4 to +2.0) within noise, PC latency -4.1% (-4.5 to -3.8)
+    Against your settings, either side of each run (noise: average 1%, lows and latency 3%):
+    Multisampling Anti-Aliasing Mode None → 2X MSAA, 5 runs: average -1.3% (-2.2 to -0.6), 1% low +0.1% (-1.3 to +0.9) within noise, PC latency +4.3% (+3.3 to +5.7)
+
+(The dev PC's first queue, 2026-12-03, Mirage v2.)
 
 ### Settings queue: first runs (dev PC)
 
