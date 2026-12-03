@@ -92,7 +92,7 @@ class Plan:
     runs: int = 5
     map_name: str | None = markers.MAP  # CS2 goes back to the menu without it (2026-12-02)
     load_timeout_s: float = 300  # launch to "ready": loading, a Workshop download, shaders
-    start_timeout_s: float = 60  # "ready" to "start" (14 s)
+    start_timeout_s: float = 60  # "ready" to "start" (4.5 s in map version 3, 14 s before)
     marker_timeout_s: float = 120  # longest gap between two markers once the run started
     report_timeout_s: float = 20  # "end" to CS2's report (it prints as the map unloads)
     next_timeout_s: float = 90  # "end" to the next run's "ready" when the map reloads (~10 s)
