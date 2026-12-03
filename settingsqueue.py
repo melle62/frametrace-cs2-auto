@@ -56,9 +56,20 @@ def steps(tests: list[video.Test], rounds: int) -> list[video.Test | None]:
     return out + [None]
 
 
+def read_from(result: dict) -> str | None:
+    """The file name Frametrace read the run's settings from ("cs2_video.txt"), if it says."""
+    source = str((result.get("game_settings") or {}).get("source") or "").split(" + ")[0]
+    return source.replace("\\", "/").rsplit("/", 1)[-1].strip() or None
+
+
 def kept(result: dict, expected: dict[str, str]) -> str | None:
     """What CS2 didn't keep, from the run's result.json settings, or None. A key Frametrace
-    didn't read can't be checked and passes."""
+    didn't read can't be checked and passes. Settings read from another file than
+    cs2_video.txt (before frametrace#62, the Workshop Tools' cs2_video_tools.txt) say nothing
+    about the run."""
+    name = read_from(result)
+    if name and name.lower() != video.FILE:
+        return f"Frametrace read the settings from {name}, not {video.FILE}"
     gs = result.get("game_settings") or {}
     seen = {str(k): str(v) for k, v in (gs.get("settings") or [])}
     for key, want in expected.items():
@@ -228,11 +239,16 @@ def run_queue(host, plan: runner.Plan, settings: list[video.Setting], rounds: in
             problem = kept(done.result, expected)
             if problem:
                 host.save_user([done.folder], label=f"Not counted: {problem}")
-                host.say(
-                    f"Run {n}: CS2 didn't run with the settings the queue wrote ({problem}). "
-                    "Steam Cloud may put an older cs2_video.txt back, or CS2 rewrote the value. "
-                    "Stopping; that run is labelled Not counted."
-                )
+                if problem.startswith("Frametrace read"):
+                    host.say(f"Run {n}: {problem}, so the queue can't check the run. Update "
+                             "Frametrace (it reads cs2_video.txt since PR #62). Stopping; that "
+                             "run is labelled Not counted.")  # fmt: skip
+                else:
+                    host.say(
+                        f"Run {n}: CS2 didn't run with the settings the queue wrote ({problem}). "
+                        "Steam Cloud may put an older cs2_video.txt back, or CS2 rewrote the "
+                        "value. Stopping; that run is labelled Not counted."
+                    )
                 break
             if not unchecked and not checked(done.result, expected):
                 unchecked = True

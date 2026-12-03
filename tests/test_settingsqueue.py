@@ -61,8 +61,9 @@ class QueueCapture(FakeCapture):
             "analysis": {"stats": {"avg_fps": fps, "p1_fps": 200.0, "p01_fps": 150.0},
                          "display": {"pc_latency_ms": latency}},
             "game_settings": {"reader": "Source 2 video config",
+                              "source": str(h.read_file).replace(str(h.steam), "Steam"),
                               "settings": [[k, v] for k, v in settings_of(
-                                  h.video.read_text(encoding="utf-8")).items()]},
+                                  h.read_file.read_text(encoding="utf-8")).items()]},
         }  # fmt: skip
         h.finished.append((self, window))
         return folder, result
@@ -78,6 +79,7 @@ class QueueHost(FakeHost):
         cfg.mkdir(parents=True)
         self.video = cfg / "cs2_video.txt"
         self.video.write_bytes(video_text.encode())
+        self.read_file = self.video  # the file Frametrace's reader takes the settings from
         manifest = extension.Manifest.read(ROOT)
         self.real = extension.Host(manifest, data_root=tmp / "extension-data")
         self.ran_with: list[dict[str, str]] = []  # cs2_video.txt as each launch read it
@@ -298,3 +300,29 @@ def test_the_manifest_offers_every_setting_as_a_checkbox():
     extension.Manifest.read(ROOT)  # Frametrace accepts it
     argv = extension.argv_for(extension.Manifest.read(ROOT).options, {"--aa": True, "--ao": True})
     assert argv[-2:] == ["--aa", "--ao"]
+
+
+def test_settings_read_from_another_file_stop_the_queue_and_name_it(tmp_path):
+    """Dev PC, 2026-12-03: Frametrace read the Workshop Tools' cs2_video_tools.txt (MSAA 4X)
+    instead of cs2_video.txt (None), so run 1 failed the check (fixed in frametrace#62)."""
+    host = QueueHost(tmp_path, [script()] * 3)
+    tools = host.video.with_name("cs2_video_tools.txt")
+    tools.write_bytes(VIDEO.encode())
+    host.read_file = tools
+    out = settingsqueue.run_queue(host, plan(per_launch=1), [BY_ARG["--aa"]], 1)
+    assert out.saved == [] and out.restored and len(host.launches) == 1
+    first = host.user_fields()["20261202-220000-cs2"]
+    assert first["label"] == ("Not counted: Frametrace read the settings from "
+                              "cs2_video_tools.txt, not cs2_video.txt")  # fmt: skip
+    assert any("Update Frametrace (it reads cs2_video.txt since PR #62)" in s for s in host.said)
+    assert not any("Steam Cloud" in s for s in host.said)
+
+
+def test_read_from_takes_the_video_file_s_name():
+    assert settingsqueue.read_from({}) is None
+    gs = {"source": r"c:\steam\userdata\<account>\730\local\cfg\cs2_video.txt + "
+                    "cs2_machine_convars.vcfg, cs2_user_convars_0_slot0.vcfg"}  # fmt: skip
+    assert settingsqueue.read_from({"game_settings": gs}) == "cs2_video.txt"
+    assert settingsqueue.read_from({"game_settings": {"source": "/x/cfg/cs2_video.txt"}}) == (
+        "cs2_video.txt"
+    )
