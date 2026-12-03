@@ -333,14 +333,14 @@ def test_cs2_in_the_background_when_measuring_starts_is_run_again(tmp_path):
 def test_cs2_clicked_before_measuring_starts_counts(tmp_path):
     host = FakeHost(tmp_path, [script()])
     host.fronts = ["WindowsTerminal.exe"]
-    real = host.capture
+    real = host.say
 
-    def capture_then_click(process, benchmark=None):  # the user clicks into CS2 at "ready"
-        c = real(process, benchmark)
-        threading.Timer(STEP / 2, lambda: setattr(host, "front", "cs2.exe")).start()
-        return c
+    def say_then_click(text):  # the user clicks into CS2 when asked to (a timer raced the check)
+        real(text)
+        if "click into CS2" in text:
+            host.front = "cs2.exe"
 
-    host.capture = capture_then_click
+    host.say = say_then_click
     assert len(runner.run_all(host, plan(runs=1))) == 1
     assert "click into CS2" in host.said[1]
 
