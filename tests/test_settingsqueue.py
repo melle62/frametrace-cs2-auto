@@ -340,8 +340,8 @@ def test_the_manifest_s_planner_offers_every_setting_and_value():
     assert "cs2_video.txt" in manifest["access"]
     options = extension.Manifest.read(ROOT).options  # Frametrace accepts it
     argv = extension.argv_for(options, {"--aa": ["2", "step"], "--ao-base": "2", "--ao": True})
-    assert argv == ["--runs", "3", "--order", "rounds", "--repeats", "restart", "--every", "3",
-                    "--aa", "step,2", "--ao-base", "2"]  # fmt: skip
+    assert argv == ["--map", "frametrace", "--runs", "3", "--order", "rounds", "--repeats",
+                    "restart", "--every", "3", "--aa", "step,2", "--ao-base", "2"]  # fmt: skip
     assert ext.options(ext.parser().parse_args(argv)).tests == {"--aa": ["step", "2"]}
 
 

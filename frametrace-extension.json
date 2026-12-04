@@ -1,9 +1,9 @@
 {
   "id": "cs2-auto",
   "name": "Auto CS2 Benchmark",
-  "version": "0.5.1",
-  "purpose": "Runs the Frametrace CS2 benchmark map and records every run on its own, with CS2's own VProf report. Its Capture planner tests the settings and values you pick against a baseline, in rounds or blocks, with a CS2 restart or a map reload between runs, and shows the plan and its time before you start.",
-  "access": "launches CS2 through Steam with launch options (-condebug +map_workshop), reads CS2's console.log, brings the CS2 window to the front and checks it stays there while it measures, closes the game window; with settings planned, backs up cs2_video.txt, writes the planned values in it while CS2 is closed and puts it back; writes each plan's record in the captures folder (plans); never touches the game process",
+  "version": "0.6.0",
+  "purpose": "Runs the Frametrace CS2 benchmark map, or a Workshop map you add to the Map list, and records every run on its own, with CS2's own VProf report. Its Capture planner tests the settings and values you pick against a baseline, in rounds or blocks, with a CS2 restart or a map reload between runs, and shows the plan and its time before you start.",
+  "access": "launches CS2 through Steam with launch options (-condebug +map_workshop) on the Frametrace map or a Workshop map you added, reads CS2's console.log and the Workshop item's folder, brings the CS2 window to the front and checks it stays there while it measures, closes the game window; with settings planned, backs up cs2_video.txt, writes the planned values in it while CS2 is closed and puts it back; writes each plan's record in the captures folder (plans); never touches the game process",
   "games": [
     "cs2.exe"
   ],
@@ -13,6 +13,23 @@
   "min_frametrace": "0.0.1",
   "api": 1,
   "options": [
+    {
+      "arg": "--map",
+      "label": "Map",
+      "kind": "choice",
+      "default": "frametrace",
+      "choices": [
+        {
+          "label": "Frametrace Mirage",
+          "value": "frametrace"
+        }
+      ],
+      "add": {
+        "label": "Add map",
+        "title": "Add a Workshop map",
+        "prompt": "The map's Workshop ID and its name, like `3240880604 de_dust2`: the number in its Workshop page's link, and the name CS2 loads. With the map downloaded, the ID alone will do. The map must start and end by itself: Frametrace measures it from map load to its end."
+      }
+    },
     {
       "arg": "--label",
       "label": "Name",

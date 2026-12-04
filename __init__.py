@@ -3,8 +3,9 @@
     python -m frametrace ext run cs2-auto --runs 5
     python -m frametrace ext run cs2-auto --runs 3 --aa 2,4 --shadows --order blocks
 
-Runs the Frametrace CS2 benchmark map (frametrace_mirage, from the Steam Workshop) and records
-every run on its own. Frametrace records the map's four sections (the camera cuts between them
+Runs the Frametrace CS2 benchmark map (frametrace_mirage, from the Steam Workshop), or a Workshop
+map you add to the Map list (--map 3240880604:de_dust2), and records every run on its own.
+Frametrace records the Frametrace map's four sections (the camera cuts between them
 aren't measured) and the numbers of each, keeps CS2's own VProf report with each run, and
 bundles the runs. With settings to test (--aa 2,4, --shadows, ...) its Capture planner
 (planner.py) runs each test value against a baseline, your own settings or the baseline values
@@ -13,7 +14,11 @@ warm-up run after each launch if you like; your cs2_video.txt is put back at the
 to the map on the Workshop first, so Steam downloads it.
 
 preview(look, argv) gives the window the plan before Start: the setups, their order, the CS2
-launches and how long it takes.
+launches and how long it takes. add_choice(look, arg, text) reads a map the user adds to the
+Map list: its Workshop ID and name (maps.py).
+
+A map other than Frametrace's prints none of its markers, so it is measured whole, from map
+load to CS2's report as the map ends, one CS2 launch per run, without a warm-up run.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ import argparse
 import contextlib
 import io
 
-from . import markers, planner, runner, settingsqueue, video
+from . import maps, markers, planner, runner, settingsqueue, video
 
 USAGE = "python -m frametrace ext run cs2-auto"
 
@@ -33,6 +38,13 @@ def _words(s: video.Setting) -> str:
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=USAGE, description=__doc__.split("\n\n")[2].strip())
+    ap.add_argument(
+        "--map",
+        default=maps.BUILTIN,
+        help=f"the map: {maps.BUILTIN} (the Frametrace CS2 benchmark map, the default) or a "
+             "Workshop map by its ID and name, 3240880604:de_dust2: measured from map load to "
+             "its end, a CS2 launch per run",
+    )  # fmt: skip
     ap.add_argument("--runs", type=int, default=3, help="runs of each setup (3)")
     ap.add_argument(
         "--order", choices=planner.ORDERS, default="rounds",
@@ -114,6 +126,41 @@ def options(args) -> planner.Options | str:
     return opts
 
 
+WHOLE = "measured from map load to CS2's report as it ends, a CS2 launch per run"
+
+
+def pick(args) -> maps.Map | str:
+    """The map to run, or what's wrong: --map, or --workshop-id (a test upload of the
+    Frametrace map, with --map-name)."""
+    m = maps.parse(args.map)
+    if isinstance(m, str):
+        return m
+    if args.workshop_id:
+        if not m.builtin:
+            return "Give --map or --workshop-id, not both."
+        if not args.workshop_id.isdigit():
+            return f"A Workshop ID is a number, like {markers.WORKSHOP_ID}."
+    return m
+
+
+def whole_options(opts: planner.Options) -> tuple[planner.Options, list[str]]:
+    """A map measured whole doesn't load itself again: a launch per run, no warm-up run."""
+    notes = []
+    if opts.warmup:
+        notes.append("No warm-up run: this map doesn't load itself again.")
+    if opts.repeats == "reload" or (opts.per_launch or 1) > 1:
+        notes.append("Restart CS2 between runs: this map doesn't load itself again.")
+    opts.warmup, opts.repeats, opts.per_launch = False, "restart", None
+    return opts, notes
+
+
+def add_choice(look, arg: str, text: str) -> dict | str:
+    """A map the user adds to the Map list, from its Workshop ID and name (maps.entry)."""
+    if arg != "--map":
+        return {"label": text, "value": text}
+    return maps.entry(look, text)
+
+
 def preview(look, argv: list[str]) -> list[str]:
     """The plan for these options, for the window before Start: read from the user's
     cs2_video.txt, nothing changed."""
@@ -122,9 +169,21 @@ def preview(look, argv: list[str]) -> list[str]:
             args = parser().parse_args(argv)
         except SystemExit:
             return [f"These options don't parse: see {USAGE} --help."]
+    m = pick(args)
+    if isinstance(m, str):
+        return [m]
     opts = options(args)
     if isinstance(opts, str):
         return [opts]
+    head: list[str] = []
+    if not m.builtin:
+        opts, notes = whole_options(opts)
+        head.append(f"{m.label}: {WHOLE}. Times are worked out for the Frametrace map's runs.")
+        if maps.downloaded(look, m.workshop_id) is False:
+            head.append(
+                f"Steam hasn't downloaded {m.workshop_id} yet: subscribe to it on the Workshop."
+            )
+        head += notes
     path, _ = video.find(look.steam_root())
     pairs = None
     if path is not None:
@@ -133,7 +192,7 @@ def preview(look, argv: list[str]) -> list[str]:
         except OSError:
             pairs = None
     cp = planner.build(pairs, opts)
-    lines = cp.lines()
+    lines = head + cp.lines()
     if pairs is None and cp.touches_file:
         lines.append(f"No {video.FILE} to read yet: CS2 writes it when it first starts.")
     return lines
@@ -144,23 +203,39 @@ def run(host, argv: list[str]) -> int:
         args = parser().parse_args(argv)
     except SystemExit as e:  # --help, or a wrong option: argparse has said why
         return int(e.code or 0)
-    workshop_id = args.workshop_id or markers.WORKSHOP_ID
-    if not workshop_id.isdigit():
-        host.say(f"A Workshop ID is a number, like {markers.WORKSHOP_ID}.")
+    m = pick(args)
+    if isinstance(m, str):
+        host.say(m)
         return 2
     opts = options(args)
     if isinstance(opts, str):
         host.say(opts)
         return 2
+    benchmark = None
+    if m.builtin:
+        workshop_id, map_name = args.workshop_id or m.workshop_id, args.map_name or None
+    else:
+        workshop_id, map_name = m.workshop_id, m.name
+        if maps.downloaded(host, m.workshop_id) is False:
+            host.say(f"Steam hasn't downloaded {m.label} yet: subscribe to it on the Workshop "
+                     f"({maps.PAGE.format(m.workshop_id)}), then start again.")  # fmt: skip
+            return 2
+        opts, notes = whole_options(opts)
+        for note in notes:
+            host.say(note)
+        benchmark = maps.tag(m, maps.revision(host, m.workshop_id))
+        host.say(f"{m.label}: {WHOLE}. Its runs are tagged {benchmark}.")
     plan = runner.Plan(
         workshop_id=str(workshop_id),
         runs=opts.runs,
-        map_name=args.map_name or None,
+        map_name=map_name,
         label=args.label,
         bundle=not args.no_bundle,
         cooldown_s=args.cooldown,
         per_launch=1 if opts.repeats == "restart" else args.runs_per_launch,
         warmup=opts.warmup,
+        whole=not m.builtin,
+        benchmark=benchmark,
     )
     if opts.tests or opts.base:
         try:

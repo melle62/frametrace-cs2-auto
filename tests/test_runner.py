@@ -480,9 +480,10 @@ def test_the_manifest_s_window_options_are_arguments_run_accepts(tmp_path, monke
         else:
             argv = [o["arg"], "MSAA 4x"]
         assert ext.run(host, argv) != 2, o["arg"]  # 2: argparse or the planner refused it
-    assert seen[0].label == "MSAA 4x" and seen[1].runs == 3
-    assert seen[3].per_launch is None  # Reload map: a block's runs in one launch
-    assert seen[5].warmup
+    assert not seen[0].whole  # --map frametrace, the list's own choice
+    assert seen[1].label == "MSAA 4x" and seen[2].runs == 3
+    assert seen[4].per_launch is None  # Reload map: a block's runs in one launch
+    assert seen[6].warmup
     table = [o for o in manifest["options"] if o.get("group") == "Settings"]
     assert len(planned) == len(table)  # each baseline value and each test value plans
     assert planned[0].base == {"--aa": "8"} and planned[1].tests == {"--aa": ["8"]}
