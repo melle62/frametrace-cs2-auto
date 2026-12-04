@@ -60,6 +60,10 @@ def text(line: str) -> str | None:
     return None if i < 0 else line[i + len(TAG) :].strip()
 
 
+NOTE = "From map load to the end marker: flyover, scenes and camera cuts"
+WHOLE_NOTE = "From map load to the map's end: the whole map, as measured"
+
+
 @dataclass
 class Report:
     t: float  # when the report's first line was read, on the capture clock (the map unloading)
@@ -70,13 +74,10 @@ class Report:
     p1_fps: float | None = None
     timings: list[dict] = field(default_factory=list)
 
-    def game_report(self, started: float | None) -> dict:
+    def game_report(self, started: float | None, note: str = NOTE) -> dict:
         """The report as Frametrace saves it with the run (result.json "game_report"). started:
         when the profiler started (the map loading), on the capture clock."""
-        out: dict = {
-            "source": "CS2 VProf",
-            "note": "From map load to the end marker: flyover, scenes and camera cuts",
-        }
+        out: dict = {"source": "CS2 VProf", "note": note}
         if started is not None and started < self.t:
             out["span"] = [started, self.t]
         for key in ("frames", "seconds", "excluded_frames", "avg_fps", "p1_fps"):

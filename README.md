@@ -15,7 +15,12 @@ panel shows the plan and how long it takes before you press Start. Your baseline
 the baseline in the captures list, each test's runs a bundle bound to it, and it prints what
 each test costs against the baseline.
 
-The map (version 2 and later) repeats itself, so one CS2 launch can give many runs: a launch
+It can also run **another Workshop map** you add to its Map list by the map's Workshop ID and
+name, such as Angel's CS2 FPS BENCHMARK DUST2 (`3240880604 de_dust2`). Such a map prints none of
+the Frametrace map's markers, so each run is measured whole: from the map loading to CS2's report
+as the map ends (see [Other Workshop maps](#other-workshop-maps)).
+
+The Frametrace map (version 2 and later) repeats itself, so one CS2 launch can give many runs: a launch
 costs about 37 s, a run about 106 s with map version 3. Start it and walk away: while it runs
 Windows doesn't sleep (frametrace PR #64), and the plan's record is written beside the captures
 as it goes.
@@ -23,8 +28,9 @@ as it goes.
 ## What it touches
 
 Launches CS2 through Steam with two launch options for that start only (`-condebug`, which
-makes CS2 write `game\csgo\console.log`, and `+map_workshop <id> frametrace_mirage`), reads
-`console.log`, brings CS2's window to the front when the map is ready (as a click on it in the
+makes CS2 write `game\csgo\console.log`, and `+map_workshop <id> frametrace_mirage`, or the
+Workshop map you added), reads `console.log` (and, for a map you add, the Workshop item's folder
+and `appworkshop_730.acf`: is it downloaded, its map name, when it was last updated), brings CS2's window to the front when the map is ready (as a click on it in the
 taskbar does), checks that it stays in front while it measures, and closes the game window when
 a run ends. With settings planned it also backs up `cs2_video.txt` (Steam
 `userdata\<account>\730\local\cfg\`), writes the planned values in it while CS2 is closed, and
@@ -54,10 +60,15 @@ python -m frametrace ext install frametrace-cs2-auto
 
 Needs Frametrace with frametrace PR #63 (grouped fields, tables, several values, a preview);
 an older one refuses this version's options.
+The Map list's **Add map** and **Remove** need frametrace PR #67; an older Frametrace shows the
+list with the Frametrace map only (the command line's `--map` works either way).
 
 In the Frametrace window: click **Counter-Strike 2** in the captures list. Auto CS2
 Benchmark's panel is at the top of its page:
 
+- **Map**: *Frametrace Mirage*, or a Workshop map you added. **Add map** asks for its Workshop
+  ID and name, like `3240880604 de_dust2` (with the map downloaded, the ID alone will do: the
+  name is read from the item). **Remove** takes the map that's picked out of the list.
 - **Name**: a name for the baseline's bundle (or, with nothing planned, for the runs).
 - **Capture planner**: **Runs per setup**, **Order** (*Rounds* or *Blocks*), **Between runs**
   (*Restart CS2* or *Reload map*), **Tests per baseline**, **Warm-up run after each launch**.
@@ -81,6 +92,7 @@ python -m frametrace ext run cs2-auto --help
 
 | Option | |
 |---|---|
+| `--map frametrace\|ID:NAME` | the map: the Frametrace map (default), or a Workshop map by its ID and name, `3240880604:de_dust2`, measured whole |
 | `--runs N` | runs of each setup (3): the baseline's and each test's |
 | `--order rounds\|blocks` | *rounds*: a baseline run, then one run of each test, again (default); *blocks*: each setup's runs in a row |
 | `--repeats restart\|reload` | *restart*: CS2 launched for every run (default); *reload*: a setup's runs in one launch, the map loading itself again between them |
@@ -103,6 +115,32 @@ the goal the Frametrace window is set to.
 At the end it prints how far apart the runs are, overall and per section: (max - min) / mean
 for the average and the lows, and how long each section was in each run. Compare's noise bands
 are 1% for the average and 3% for 1% lows, so a map that repeats well stays inside them.
+
+## Other Workshop maps
+
+Any Workshop map that starts and ends by itself can run: add it to the Map list (or give
+`--map ID:NAME`). Subscribe to it on the Workshop first, so Steam downloads it; Start says so if
+it isn't there yet. The name is the one CS2 loads, after the ID in `map_workshop`: CS2 goes back
+to the main menu without it. A Workshop item is kept as `<ID>_dir.vpk`, so the name isn't the
+file's; with only the ID typed, it's read from the VPK's directory (`maps/<name>.vpk`).
+
+Such a map prints none of the Frametrace map's markers, so each run is measured **whole**: from
+`VProfLite started.` (CS2 starting its profiler as the map loads) to CS2's report as the map
+unloads at its end. Those are the seconds CS2's own VProf numbers cover, so the two counts sit
+side by side as with the Frametrace map. There are no sections, the map's own intro and end
+screen are in the measurement, and each run is a CS2 launch of its own: *Reload map* and the
+warm-up run don't apply (the plan says so). A map that doesn't end by itself fails its run
+after 15 minutes.
+
+Its runs are tagged `<name> (<ID>, <date of the item's last update>)`, read from
+`appworkshop_730.acf`, so runs from before and after the author updates the map have different
+benchmarks and Compare warns before comparing them.
+
+Checked on the dev PC (2026-12-04, by hand): Angel's DUST2 (`3240880604`, map `de_dust2`) loads
+from the launch line, starts by itself, and disconnects to the main menu at its end, which
+prints CS2's report: 127 s from map load to the report, `FPS: Avg=895.2, P1=311.5`. Every setting
+it tries to change is refused by CS2 (`fps_max`, `cl_drawhud`, `cl_showfps`, `r_drawviewmodel`:
+"missing required FCVAR flag"), so your own settings stand. Not run through this extension yet.
 
 ## How a run works
 

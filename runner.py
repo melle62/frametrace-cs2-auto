@@ -19,6 +19,10 @@ every run:
        each window, works out each section's numbers and keeps CS2's report next to PresentMon
        over the same seconds.
 
+A Workshop map the user added to the Map list (maps.py) prints no markers: each run is a launch of
+its own, measured whole from "VProfLite started." (the map loading) to CS2's report (the map
+unloading at its end), the seconds CS2's own numbers cover (whole_session).
+
 Version 1 of the map doesn't reload, so each run is a launch of its own. A failed run is thrown
 away; CS2 is closed and launched again for the runs still missing, so the bundle still has the
 runs asked for. Frametrace can't send CS2 console commands (no -netconport: it isn't anti-cheat
@@ -111,6 +115,9 @@ class Plan:
     bundle: bool = True
     max_failures: int = 2  # failed runs in a row before the queue stops
     retries: int = 2  # failed runs that are run again, in all
+    whole: bool = False  # a map without Frametrace's markers: measured from load to its end
+    benchmark: str | None = None  # the runs' benchmark tag (a whole map's); None: from markers
+    whole_timeout_s: float = 900  # a whole map's load to its report: the longest run there is
 
     def launch_args(self) -> list[str]:
         args = ["-condebug", "+map_workshop", self.workshop_id]
@@ -128,9 +135,14 @@ class Recorded:
     loop: int  # 1: the first run after CS2 launched
     report: vprof.Report | None = None
     vprof_started: float | None = None  # when CS2 started the profiler its report covers
+    benchmark: str | None = None  # its tag when it isn't the Frametrace map's
+    whole: bool = False  # measured from the map loading to its report
 
     def game_report(self) -> dict | None:
-        return self.report.game_report(self.vprof_started) if self.report else None
+        if not self.report:
+            return None
+        note = vprof.WHOLE_NOTE if self.whole else vprof.NOTE
+        return self.report.game_report(self.vprof_started, note)
 
 
 @dataclass
@@ -204,6 +216,7 @@ class Watch:
         self._pending: deque[markers.Marker] = deque()  # markers read while waiting for a report
         self._report: list[str] | None = None  # the report CS2 is printing
         self._report_t = 0.0
+        self._report_last = 0.0  # time.monotonic() of the report's last line
         self._checked = 0.0
 
     def close(self) -> None:
@@ -239,19 +252,27 @@ class Watch:
             return markers.parse(line.text, line.t)
         if body.startswith(vprof.HEADER):
             self._report, self._report_t = [line.text], line.t
+            self._report_last = time.monotonic()
         elif body.startswith(vprof.STOPPED):
-            if self._report is not None:
-                report = vprof.parse(self._report, self._report_t)
-                if report:
-                    self.reports.append(report)
-            self._report = None
+            self._end_report()
         elif body.startswith(vprof.STARTED):
             self.vprof_started = line.t
             if self.on_vprof_start:
                 self.on_vprof_start()
         elif self._report is not None:
             self._report.append(line.text)
+            self._report_last = time.monotonic()
         return None
+
+    REPORT_QUIET_S = 2.0  # a report with no line for this long is complete
+
+    def _end_report(self) -> None:
+        """The report CS2 has printed is complete ("VProfLite stopped.", or it went quiet)."""
+        if self._report is not None:
+            report = vprof.parse(self._report, self._report_t)
+            if report:
+                self.reports.append(report)
+        self._report = None
 
     def next(self, want, timeout: float, what: str) -> markers.Marker:
         """The next marker want() accepts; the others are passed over."""
@@ -269,6 +290,20 @@ class Watch:
             if m is not None and want(m):
                 return m
 
+    def profiler(self, timeout: float) -> float:
+        """When CS2 started its profiler (a map loading), on the capture clock; waits for it.
+        Markers that come meanwhile are kept for next()."""
+        deadline = time.monotonic() + timeout
+        while self.vprof_started is None:
+            self._alive()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise RunFailed(f"The map didn't load within {timeout:.0f} s.")
+            m = self._read(min(left, 1.0))
+            if m is not None:
+                self._pending.append(m)
+        return self.vprof_started
+
     def report(self, timeout: float) -> vprof.Report | None:
         """CS2's report on the run that just ended (it prints as the map unloads), or None after
         timeout seconds without one. Markers that come meanwhile are kept for next()."""
@@ -281,6 +316,9 @@ class Watch:
             m = self._read(min(left, 0.5))
             if m is not None:
                 self._pending.append(m)
+            quiet = time.monotonic() - self._report_last
+            if self._report is not None and quiet >= self.REPORT_QUIET_S:
+                self._end_report()  # no "VProfLite stopped." line: what was printed is the report
         return self.reports.popleft()
 
 
@@ -317,11 +355,67 @@ def _sections(watch: Watch, plan: Plan) -> tuple[markers.Marker, list[Section]]:
     return end, sections
 
 
+def whole_session(host, plan: Plan, log_path: Path, out: list[Recorded], n: int) -> None:
+    """Launch CS2 on a map without Frametrace's markers and record one run into out, measured
+    whole: from CS2 starting its profiler as the map loads to its report as the map unloads at
+    its end (Angel's Dust2 disconnects to the main menu). CS2 must be in front all the while.
+    CS2 is closed again afterwards, whatever happened."""
+    if host.running(EXE):
+        raise Stuck("CS2 is still running from the run before.")
+    watch = Watch(host, log_path)
+    cap = None
+
+    def begin() -> None:
+        nonlocal cap
+        if cap is None:
+            cap = _start(host)
+
+    watch.on_vprof_start = begin  # recording from the moment the map loads
+    launch(host, plan)
+    try:
+        started = watch.profiler(plan.load_timeout_s)
+        was = in_front(host)
+        front = to_front(host)
+        if was and not front:
+            host.say(f"CS2 brought to the front ({was} was in front).")
+        watch.measuring = True  # measured from the map loading: CS2 must stay in front
+        watch.check_front()
+        report = watch.report(plan.whole_timeout_s)
+        watch.measuring = False
+        watch.on_vprof_start = None
+        if report is None:
+            raise RunFailed(
+                f"No report from CS2 within {plan.whole_timeout_s:.0f} s of the map loading: "
+                "the map has to end by itself (disconnect or load again) for CS2 to print it."
+            )
+        try:
+            cap.stop()
+        except ExtensionError as e:
+            raise RunFailed(f"The recording didn't stop: {e}") from e
+        out.append(Recorded(n, cap, Window(started, report.t, []), 0, 1, report, started,
+                            plan.benchmark, whole=True))  # fmt: skip
+        cap = None
+        host.say(f"Run {n}: recorded. {own_count(report, whole=True)}")
+    finally:
+        watch.on_vprof_start = None
+        watch.close()
+        if cap is not None:
+            cap.discard()
+        if not host.close(EXE, plan.close_timeout_s):
+            raise Stuck(
+                f"CS2 didn't close within {plan.close_timeout_s:.0f} s. Close it, then run again."
+            )
+
+
 def session(host, plan: Plan, log_path: Path, wanted: int, out: list[Recorded], n0: int) -> None:
     """Launch CS2 once and record up to `wanted` runs into out: every one of them when the map
-    repeats itself (version 2), one with version 1. With plan.warmup the first run after the
-    launch is run and not recorded. CS2 is closed again afterwards, whatever happened; the runs
-    recorded before a failure are kept. n0: the first run's number."""
+    repeats itself (version 2), one with version 1 or a map measured whole (plan.whole). With
+    plan.warmup the first run after the launch is run and not recorded. CS2 is closed again
+    afterwards, whatever happened; the runs recorded before a failure are kept. n0: the first
+    run's number."""
+    if plan.whole:
+        whole_session(host, plan, log_path, out, n0)
+        return
     if host.running(EXE):
         raise Stuck("CS2 is still running from the run before.")
     watch = Watch(host, log_path)
@@ -451,7 +545,7 @@ def ready(host) -> Path:
 
 
 def tag(r: Recorded) -> str:
-    return f"Frametrace Mirage v{r.version}"
+    return r.benchmark or f"Frametrace Mirage v{r.version}"
 
 
 def record_launch(
@@ -564,14 +658,15 @@ def run_all(host, plan: Plan) -> list[Done]:
 # --- what the console says ----------------------------------------------------------------
 
 
-def own_count(report: vprof.Report) -> str:
+def own_count(report: vprof.Report, whole: bool = False) -> str:
     secs = f" over {report.seconds} s" if report.seconds else ""
     fps = (
         f"{report.avg_fps:.1f} FPS average, P1 {report.p1_fps:.1f}"
         if report.avg_fps is not None and report.p1_fps is not None
         else "no FPS line"
     )
-    return f"CS2's own count: {fps}{secs} (map load to end marker)"
+    span = "map load to its end" if whole else "map load to end marker"
+    return f"CS2's own count: {fps}{secs} ({span})"
 
 
 def line(result: dict) -> str:
